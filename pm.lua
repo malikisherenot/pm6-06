@@ -1,9 +1,10 @@
--- PM 6:06 Mobile Hub v0.11.0
+-- PM 6:06 Mobile Hub v0.12.0
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local TweenService = game:GetService("TweenService")
+local PathfindingService = game:GetService("PathfindingService")
 
 local okCG, CoreGui = pcall(function() return game:GetService("CoreGui") end)
 if not okCG then CoreGui = nil; warn("[PM606] CoreGui not accessible") end
@@ -40,10 +41,11 @@ local TEXT_MUTED = Color3.fromRGB(88, 96, 116)
 local TEXT_BRIGHT = Color3.fromRGB(236, 244, 240)
 
 local SETTINGS = {
-	autoFlee = false, fleeSpeedBoost = 28, fleeRange = 60,
 	autoInteract = false, autoHaste = false, autoHeal = false,
 	healThreshold = 50, fakeWallXray = false, thirdPerson = false,
 }
+
+local SMILER_NEAR_RANGE = 60
 
 local AUTO_SWORD = {
 	enabled = false, running = false,
@@ -56,8 +58,9 @@ local SWORD_REACH = {
 }
 
 local HITBOX = { on = false, tagged = {}, running = false }
+local PATHFINDER = { on = false, lines = {}, running = false, waypoints = {}, target = nil, lastCompute = 0, lastStart = nil }
+local NOCLIP = { on = false, running = false, saved = {} }
 
--- Forward declarations for closures used during UI build
 local applyReachToAllSwords
 local tween
 
@@ -153,7 +156,7 @@ local function scoreName(name)
 end
 
 -- ============================================================
--- Sword / Boss helpers + caches
+-- Sword / Boss helpers
 -- ============================================================
 
 local function getSwordToolRaw()
@@ -378,7 +381,7 @@ adornFolder.Parent = uiParent
 
 local PANEL_W = 340
 local PANEL_H = 460
-local PAGE_H = 660
+local PAGE_H = 700
 
 local function drag(frame, handle, onTap, onRelease, clampFn)
 	handle.InputBegan:Connect(function(input)
@@ -486,7 +489,7 @@ local buildOk, buildErr = pcall(function()
 	local ver = Instance.new("TextLabel")
 	ver.Position = UDim2.fromOffset(108, 14); ver.Size = UDim2.fromOffset(50, 16)
 	ver.BackgroundTransparency = 1; ver.Font = Enum.Font.Gotham; ver.TextSize = 10
-	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.11.0"; ver.Parent = headerBar
+	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.12.0"; ver.Parent = headerBar
 
 	local close = Instance.new("TextButton")
 	close.AnchorPoint = Vector2.new(1, 0.5); close.Position = UDim2.new(1, -10, 0.5, 0)
@@ -724,12 +727,14 @@ local buildOk, buildErr = pcall(function()
 	local xrayRow, paintXray = switchRow(R.pages[2], "Fake Wall X-Ray", 106)
 	local povRow, paintPov = switchRow(R.pages[2], "Third Person POV", 140)
 	local hitboxRow, paintHitbox = switchRow(R.pages[2], "Hitbox Viewer", 174)
+	local pathRow, paintPath = switchRow(R.pages[2], "Pathfinder", 208)
 	R.espLabel = espLabel; R.fbLabel = fbLabel; R.tracerLabel = tracerLabel
 	R.xrayRow = xrayRow; R.paintXray = paintXray; R.povRow = povRow; R.paintPov = paintPov
 	R.hitboxRow = hitboxRow; R.paintHitbox = paintHitbox
+	R.pathRow = pathRow; R.paintPathfinder = paintPath
 
 	local filterLabel = Instance.new("TextLabel")
-	filterLabel.Position = UDim2.fromOffset(18, 208); filterLabel.Size = UDim2.new(1, -36, 0, 12)
+	filterLabel.Position = UDim2.fromOffset(18, 242); filterLabel.Size = UDim2.new(1, -36, 0, 12)
 	filterLabel.BackgroundTransparency = 1; filterLabel.Font = Enum.Font.GothamBold
 	filterLabel.TextSize = 9; filterLabel.TextXAlignment = Enum.TextXAlignment.Left
 	filterLabel.TextColor3 = TEXT_MUTED; filterLabel.Text = "FILTERS"; filterLabel.Parent = R.pages[2]
@@ -749,28 +754,27 @@ local buildOk, buildErr = pcall(function()
 
 	local CAT_ORDER = {"exit","door","wall","button","keypad","lever","code","prompt","smiler"}
 	for i, key in ipairs(CAT_ORDER) do
-		local row, paint = switchRow(R.pages[2], CATS[key][2], 224 + (i - 1) * 34, CATS[key][1])
+		local row, paint = switchRow(R.pages[2], CATS[key][2], 258 + (i - 1) * 34, CATS[key][1])
 		R.filterRow[key] = row; R.filterPaint[key] = paint; paint(true, true)
 	end
 
-	-- AUTO
-	local fleeRow, paintFlee = switchRow(R.pages[3], "Auto-Flee", 4)
-	sliderRow(R.pages[3], "Flee WalkSpeed", 40, 16, 80, 28, function(v) SETTINGS.fleeSpeedBoost = v end, " ws")
-	local interactRow, paintInteract = switchRow(R.pages[3], "Auto Interact", 90)
-	local hasteRow, paintHaste = switchRow(R.pages[3], "Auto Haste (Smiler near)", 124)
-	local healRow, paintHeal = switchRow(R.pages[3], "Auto Heal", 158)
-	sliderRow(R.pages[3], "Heal at HP", 194, 1, 100, 50, function(v) SETTINGS.healThreshold = v end, " hp")
-	local swordRow, paintSword = switchRow(R.pages[3], "Smart Auto-Sword", 244)
-	sliderRow(R.pages[3], "Auto Detect Pad", 278, 1, 12, 5, function(v) AUTO_SWORD.pad = v end, " st")
-	sliderRow(R.pages[3], "Swing Delay", 326, 50, 500, 120, function(v) AUTO_SWORD.minDelay = v / 1000 end, " ms")
-	local reachRow, paintReach = switchRow(R.pages[3], "Manual Sword Reach", 376)
-	sliderRow(R.pages[3], "Extra Blade Length", 410, 0, 200, 20, function(v)
+	-- AUTO (no walkspeed modifications)
+	local noclipRow, paintNoclip = switchRow(R.pages[3], "Noclip", 4)
+	local interactRow, paintInteract = switchRow(R.pages[3], "Auto Interact", 38)
+	local hasteRow, paintHaste = switchRow(R.pages[3], "Auto Haste (Smiler near)", 72)
+	local healRow, paintHeal = switchRow(R.pages[3], "Auto Heal", 106)
+	sliderRow(R.pages[3], "Heal at HP", 142, 1, 100, 50, function(v) SETTINGS.healThreshold = v end, " hp")
+	local swordRow, paintSword = switchRow(R.pages[3], "Smart Auto-Sword", 194)
+	sliderRow(R.pages[3], "Auto Detect Pad", 228, 1, 12, 5, function(v) AUTO_SWORD.pad = v end, " st")
+	sliderRow(R.pages[3], "Swing Delay", 276, 50, 500, 120, function(v) AUTO_SWORD.minDelay = v / 1000 end, " ms")
+	local reachRow, paintReach = switchRow(R.pages[3], "Manual Sword Reach", 328)
+	sliderRow(R.pages[3], "Extra Blade Length", 362, 0, 200, 20, function(v)
 		SWORD_REACH.extraStuds = v
 		if SWORD_REACH.enabled and applyReachToAllSwords then
 			pcall(applyReachToAllSwords)
 		end
 	end, " st")
-	R.fleeRow = fleeRow; R.paintFlee = paintFlee
+	R.noclipRow = noclipRow; R.paintNoclip = paintNoclip
 	R.interactRow = interactRow; R.paintInteract = paintInteract
 	R.hasteRow = hasteRow; R.paintHaste = paintHaste
 	R.healRow = healRow; R.paintHeal = paintHeal
@@ -778,10 +782,10 @@ local buildOk, buildErr = pcall(function()
 	R.reachRow = reachRow; R.paintReach = paintReach
 
 	local hintAuto = Instance.new("TextLabel")
-	hintAuto.Position = UDim2.fromOffset(18, 464); hintAuto.Size = UDim2.new(1, -36, 0, 80)
+	hintAuto.Position = UDim2.fromOffset(18, 416); hintAuto.Size = UDim2.new(1, -36, 0, 80)
 	hintAuto.BackgroundTransparency = 1; hintAuto.Font = Enum.Font.Gotham; hintAuto.TextSize = 10
 	hintAuto.TextWrapped = true; hintAuto.TextYAlignment = Enum.TextYAlignment.Top; hintAuto.TextColor3 = TEXT_MUTED
-	hintAuto.Text = "Auto Detect Pad = how close the boss needs to be for Auto-Sword to swing. Manual Sword Reach stretches your blade physically (0–200 st) — restores when turned off."
+	hintAuto.Text = "No WalkSpeed mods. Noclip disables collision on your character parts. Auto Haste uses vending items only when a smiler is near."
 	hintAuto.Parent = R.pages[3]
 
 	-- TOOLS
@@ -943,7 +947,7 @@ local CATS = R.CATS or {}
 local VISIBLE = {}
 for k in pairs(CATS) do VISIBLE[k] = true end
 
-local SMILER_RULES = {"smiler","smile","entity","monster","ghoul","mimic","enemy","killer","chaser","stalker","frowner","runner"}
+local SMILER_RULES = {"smiler","smiling","smile","frowner","winner","lord","entity","monster","ghoul","mimic","enemy","killer","chaser","stalker","runner","boss","hostile","nightmare","demon","mob"}
 local EXIT_RULES = {"exit","ladder","finish","escape","portal","goal","^end$"}
 local WALL_RULES = {"inverted","fake","nocollide","noclip","hidden","ghost","wall","frown","mirror"}
 local KEYPAD_RULES = {"keypad","pinpad","numpad","numberpad","keypanel"}
@@ -975,15 +979,30 @@ local function isContainerModel(obj)
 	for _, c in ipairs(CONTAINER_RULES) do if own == c then return true end end
 	return false
 end
-local function getSmilerAncestorModel(part)
-	local anc = part.Parent
-	for _ = 1, 6 do
+
+local function getHostileHumanoidModel(obj)
+	local anc = obj
+	for _ = 1, 10 do
 		if not anc or anc == Workspace then break end
-		if anc:IsA("Model") and matches(SMILER_RULES, anc.Name:lower()) then return anc end
+		if anc:IsA("Model") and anc ~= LP.Character then
+			local hum = anc:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local n = anc.Name:lower()
+				if matches(SMILER_RULES, n) then return anc end
+				if not n:find("npc") and not n:find("dummy") and not n:find("friendly") then
+					return anc
+				end
+			end
+		end
 		anc = anc.Parent
 	end
 	return nil
 end
+
+local function getSmilerAncestorModel(part)
+	return getHostileHumanoidModel(part)
+end
+
 local function getExitAncestor(part)
 	local anc = part.Parent
 	for _ = 1, 8 do
@@ -999,6 +1018,10 @@ local function classify(part)
 	local own = part.Name:lower()
 	local isModel = part:IsA("Model"); local isPart = part:IsA("BasePart")
 	if isModel and isContainerModel(part) then return nil end
+
+	-- Hostile humanoid models always win (fixes smilers being tagged as walls)
+	if getHostileHumanoidModel(part) then return "smiler" end
+
 	local chain = {}; local anc = part
 	for _ = 1, 10 do
 		if not anc.Parent or anc == Workspace then break end
@@ -1090,6 +1113,9 @@ end
 local function tagPart(part, cat)
 	if ESP.tagged[part] or not part.Parent or not VISIBLE[cat] then return end
 	local info = CATS[cat]; if not info then return end
+
+	-- Never tag as wall if inside hostile humanoid
+	if cat == "wall" and getHostileHumanoidModel(part) then return end
 
 	if cat == "prompt" then
 		local n = part.Name:lower()
@@ -1405,7 +1431,7 @@ local function setTracers(on)
 	end
 end
 
--- Feature systems: smilers, auto-flee, auto-interact, X-ray, POV, vending
+-- Feature systems: smilers, auto-interact, X-ray, POV, vending, noclip
 local SMILER_TRACK = {parts = {}}
 local function scanSmilers()
 	local found = {}; local ok, desc = pcall(function() return Workspace:GetDescendants() end)
@@ -1417,7 +1443,7 @@ local function scanSmilers()
 		if seen > 150000 then break end
 		if obj ~= LP.Character and not obj:IsA("Player") and not obj:IsA("Camera") then
 			if obj:IsA("Model") or obj:IsA("BasePart") then
-				if matches(SMILER_RULES, obj.Name:lower()) then
+				if getHostileHumanoidModel(obj) or matches(SMILER_RULES, obj.Name:lower()) then
 					local part = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)) or obj
 					if part and not seenParts[part] then
 						seenParts[part] = true
@@ -1447,34 +1473,8 @@ end
 
 task.spawn(function()
 	while true do
-		if SETTINGS.autoFlee or SETTINGS.autoHaste then pcall(scanSmilers); task.wait(1.0)
+		if SETTINGS.autoHaste then pcall(scanSmilers); task.wait(1.0)
 		else task.wait(0.4) end
-	end
-end)
-
-local FLEE = {active = false, savedSpeed = nil, char = nil}
-task.spawn(function()
-	while true do
-		task.wait(0.1)
-		local hum = getHum()
-		if not hum then FLEE.active = false; FLEE.savedSpeed = nil; FLEE.char = nil
-		else
-			local near = false
-			if SETTINGS.autoFlee then
-				local d = getNearestSmilerDistance()
-				if d and d <= SETTINGS.fleeRange then near = true end
-			end
-			if near then
-				if not FLEE.active or FLEE.char ~= LP.Character then
-					FLEE.active = true; FLEE.char = LP.Character; FLEE.savedSpeed = hum.WalkSpeed
-				end
-				local target = math.max(SETTINGS.fleeSpeedBoost, FLEE.savedSpeed or hum.WalkSpeed)
-				if math.abs(hum.WalkSpeed - target) > 0.01 then hum.WalkSpeed = target end
-			elseif FLEE.active then
-				if FLEE.char == LP.Character and hum and FLEE.savedSpeed then hum.WalkSpeed = FLEE.savedSpeed end
-				FLEE.active = false; FLEE.savedSpeed = nil; FLEE.char = nil
-			end
-		end
 	end
 end)
 
@@ -1525,6 +1525,7 @@ local XRAY = {on = false, tagged = {}, running = false}
 local XRAY_RULES = {"fake","inverted","ghost","nocollide","noclip","hidden","frown","mirror","secret","passage"}
 
 local function isFakeWallPart(part)
+	if getHostileHumanoidModel(part) then return false end
 	local own = part.Name:lower()
 	if matches(XRAY_RULES, own) then return true end
 	if part.CanCollide == false and own:find("wall") then return true end
@@ -1640,7 +1641,7 @@ task.spawn(function()
 	end
 end)
 
--- Auto Vending
+-- Auto Vending (items only — no direct WalkSpeed changes)
 local HASTE_ITEM_RULES = {"haste","speed","sprint","energy","boost","cola","soda","drink","coffee","espresso"}
 local HEAL_ITEM_RULES = {"heal","health","med","medkit","bandage","soda","drink","potion","regen","healthkit","firstaid","apple"}
 local ITEM_AUTO = {last = {haste = 0, heal = 0}, cooldown = 2.5}
@@ -1730,7 +1731,7 @@ task.spawn(function()
 		if hum then
 			if SETTINGS.autoHaste then
 				local d = getNearestSmilerDistance()
-				if d and d <= SETTINGS.fleeRange then tryUseKind("haste") end
+				if d and d <= SMILER_NEAR_RANGE then tryUseKind("haste") end
 			end
 			if SETTINGS.autoHeal and hum.Health <= SETTINGS.healThreshold then
 				tryUseKind("heal")
@@ -1738,6 +1739,57 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- ============================================================
+-- NOCLIP
+-- ============================================================
+
+local function applyNoclip()
+	local char = LP.Character
+	if not char then return end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			if NOCLIP.saved[d] == nil then
+				NOCLIP.saved[d] = d.CanCollide
+			end
+			if d.CanCollide then
+				pcall(function() d.CanCollide = false end)
+			end
+		end
+	end
+end
+
+local function restoreNoclip()
+	for part, orig in pairs(NOCLIP.saved) do
+		if part and part.Parent then
+			pcall(function() part.CanCollide = orig end)
+		end
+	end
+	NOCLIP.saved = {}
+end
+
+local function setNoclip(on)
+	NOCLIP.on = on
+	if R.paintNoclip then R.paintNoclip(on) end
+	if on then
+		if not NOCLIP.running then
+			NOCLIP.running = true
+			task.spawn(function()
+				while NOCLIP.on do
+					pcall(applyNoclip)
+					task.wait(0.15)
+				end
+				restoreNoclip()
+				NOCLIP.running = false
+			end)
+		end
+		pcall(applyNoclip)
+		say("noclip on", Color3.fromRGB(120, 220, 255))
+	else
+		restoreNoclip()
+		say("noclip off")
+	end
+end
 
 -- ============================================================
 -- HITBOX VIEWER
@@ -1755,7 +1807,7 @@ local HITBOX_LEGEND = {
 local function hitboxCategoryForModel(model)
 	if model == LP.Character then return "player" end
 	local n = model.Name:lower()
-	if n:find("smiler") or n:find("frowner") or n:find("entity") then return "smiler" end
+	if n:find("smiler") or n:find("smiling") or n:find("frowner") or n:find("entity") or n:find("winner") then return "smiler" end
 	if n:find("smiling") or n:find("winner") or n:find("lord") or n:find("boss") then return "boss" end
 	if model:FindFirstChildOfClass("Humanoid") then return "npc" end
 	return nil
@@ -2061,6 +2113,148 @@ local function setAutoSword(on)
 	end
 end
 
+-- ============================================================
+-- PATHFINDER
+-- ============================================================
+
+local function getPathTarget()
+	local root = getRoot(); if not root then return nil end
+	local rp = root.Position
+	local best, bestD = nil, math.huge
+	for part, data in pairs(ESP.tagged) do
+		if data.cat == "exit" and part.Parent then
+			local d = (part.Position - rp).Magnitude
+			if d < bestD then best, bestD = part, d end
+		end
+	end
+	if best then return best end
+	local res = scanForExits()
+	if #res > 0 then return res[1].part end
+	return nil
+end
+
+local function clearPathLines()
+	for _, line in pairs(PATHFINDER.lines) do pcall(function() line:Remove() end) end
+	PATHFINDER.lines = {}
+end
+
+local function computePath(target)
+	local root = getRoot(); local hum = getHum()
+	if not root or not hum or not target then return false end
+	local ok, path = pcall(function()
+		local p = PathfindingService:CreatePath({
+			AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 3,
+		})
+		p:ComputeAsync(root.Position, target.Position)
+		return p
+	end)
+	if not ok or not path then return false end
+	local sOk, status = pcall(function() return path.Status end)
+	if not sOk or status ~= Enum.PathStatus.Success then return false end
+	local wOk, waypoints = pcall(function() return path:GetWaypoints() end)
+	if not wOk or not waypoints or #waypoints < 2 then return false end
+	if #waypoints > 60 then
+		local trimmed = {}
+		for i = 1, 60 do trimmed[i] = waypoints[i] end
+		trimmed[#trimmed + 1] = waypoints[#waypoints]
+		waypoints = trimmed
+	end
+	PATHFINDER.waypoints = waypoints
+	return true
+end
+
+local function updatePathLines()
+	if not HAS_DRAWING or not PATHFINDER.on then return end
+	local cam = Workspace.CurrentCamera; if not cam then return end
+	local vp = cam.ViewportSize
+	local wps = PATHFINDER.waypoints
+	local needed = math.max(0, #wps - 1)
+	for i = #PATHFINDER.lines, needed + 1, -1 do
+		pcall(function() PATHFINDER.lines[i]:Remove() end)
+		PATHFINDER.lines[i] = nil
+	end
+	for i = 1, needed do
+		local line = PATHFINDER.lines[i]
+		if not line then
+			local ok, nl = pcall(function() return Drawing.new("Line") end)
+			if ok and nl then
+				line = nl
+				line.Thickness = 2
+				line.Transparency = 0.45
+				line.Color = Color3.fromRGB(120, 255, 200)
+				PATHFINDER.lines[i] = line
+			end
+		end
+		if line then
+			local a = wps[i].Position
+			local b = wps[i + 1].Position
+			local sa, inA = cam:WorldToViewportPoint(a)
+			local sb, inB = cam:WorldToViewportPoint(b)
+			local validA = inA and sa.X == sa.X and sa.Y == sa.Y and math.abs(sa.X) < 1e6 and math.abs(sa.Y) < 1e6
+			local validB = inB and sb.X == sb.X and sb.Y == sb.Y and math.abs(sb.X) < 1e6 and math.abs(sb.Y) < 1e6
+			if validA and validB then
+				line.From = Vector2.new(math.clamp(sa.X, 0, vp.X), math.clamp(sa.Y, 0, vp.Y))
+				line.To = Vector2.new(math.clamp(sb.X, 0, vp.X), math.clamp(sb.Y, 0, vp.Y))
+				line.Visible = true
+			else
+				line.Visible = false
+			end
+		end
+	end
+end
+
+local function setPathfinder(on)
+	PATHFINDER.on = on
+	if R.paintPathfinder then R.paintPathfinder(on) end
+	if on then
+		if not HAS_DRAWING then
+			say("Drawing library not available", Color3.fromRGB(232, 100, 100))
+			PATHFINDER.on = false
+			if R.paintPathfinder then R.paintPathfinder(false) end
+			return
+		end
+		if not PATHFINDER.running then
+			PATHFINDER.running = true
+			task.spawn(function()
+				while PATHFINDER.on do
+					local root = getRoot()
+					local target = getPathTarget()
+					local now = os.clock()
+					if root and target then
+						local need = (now - (PATHFINDER.lastCompute or 0) > 1.5)
+							or (PATHFINDER.target ~= target)
+							or (PATHFINDER.lastStart and (root.Position - PATHFINDER.lastStart).Magnitude > 8)
+						if need then
+							PATHFINDER.target = target
+							PATHFINDER.lastCompute = now
+							PATHFINDER.lastStart = root.Position
+							local ok = computePath(target)
+							if not ok then
+								PATHFINDER.waypoints = {
+									{Position = root.Position},
+									{Position = target.Position},
+								}
+							end
+						end
+					else
+						PATHFINDER.waypoints = {}
+					end
+					pcall(updatePathLines)
+					task.wait(0.1)
+				end
+				clearPathLines()
+				PATHFINDER.waypoints = {}
+				PATHFINDER.running = false
+			end)
+		end
+		say("pathfinder on", Color3.fromRGB(120, 255, 200))
+	else
+		clearPathLines()
+		PATHFINDER.waypoints = {}
+		say("pathfinder off")
+	end
+end
+
 -- Fullbright
 local FB = {on = false, old = {}}
 local function setFullbright(on)
@@ -2265,27 +2459,21 @@ end
 
 local function tryReadScript(obj)
 	if not obj then return end
-	-- Try decompile first (if executor provides it)
 	local okDec, dec = pcall(function() return decompile and decompile(obj) end)
 	if okDec and dec and type(dec) == "string" then
 		print("[INSPECT]   decompiled length=" .. #dec)
 		local lines = {}
-		for line in dec:gmatch("[^\r\n]+") do
-			table.insert(lines, line)
-		end
+		for line in dec:gmatch("[^\r\n]+") do table.insert(lines, line) end
 		local matched = 0
 		for _, line in ipairs(lines) do
 			if hasInspectKeyword(line) or line:find("%d%d%d") or line:find("solution") or line:find("answer") then
 				matched += 1
-				if matched <= 40 then
-					print("[INSPECT]   SRC: " .. line)
-				end
+				if matched <= 40 then print("[INSPECT]   SRC: " .. line) end
 			end
 		end
 		if matched > 40 then print("[INSPECT]   ... (" .. (matched - 40) .. " more matching lines)") end
 		return
 	end
-	-- Fallback: bytecode length only
 	local okByte, bytecode = pcall(function() return getscriptbytecode and getscriptbytecode(obj) end)
 	if okByte and bytecode then
 		print("[INSPECT]   bytecode length=" .. #tostring(bytecode))
@@ -2296,10 +2484,7 @@ local function inspectPuzzle()
 	local t0 = tick()
 	print("[INSPECT] ================ PUZZLE / LEVER SCAN ================")
 	local root = getRoot()
-	if not root then
-		print("[INSPECT] no character root")
-		return
-	end
+	if not root then print("[INSPECT] no character root"); return end
 	local rp = root.Position
 	print(string.format("[INSPECT] player pos = %s", tostring(rp)))
 
@@ -2310,7 +2495,6 @@ local function inspectPuzzle()
 		return true
 	end
 
-	-- 1. Nearby parts within 60 studs
 	local okB, nearby = pcall(function() return Workspace:GetPartBoundsInRadius(rp, 60) end)
 	if okB and nearby then
 		print(string.format("[INSPECT] nearby parts (60 st): %d", #nearby))
@@ -2330,9 +2514,7 @@ local function inspectPuzzle()
 						dumpAttrs(part.Parent, "parent(" .. part.Parent.Name .. ")")
 					end
 					local cd = part:FindFirstChildOfClass("ClickDetector")
-					if cd then
-						print(string.format("[INSPECT]   ClickDetector MaxDist=%s", tostring(cd.MaxActivationDistance)))
-					end
+					if cd then print(string.format("[INSPECT]   ClickDetector MaxDist=%s", tostring(cd.MaxActivationDistance))) end
 					local pr = part:FindFirstChildOfClass("ProximityPrompt")
 					if pr then
 						print(string.format("[INSPECT]   ProximityPrompt Action=%s Object=%s Hold=%s",
@@ -2355,7 +2537,6 @@ local function inspectPuzzle()
 		end
 	end
 
-	-- 2. Workspace models/folders with puzzle keywords
 	local okD, desc = pcall(function() return Workspace:GetDescendants() end)
 	if okD and desc then
 		local scanned = 0
@@ -2372,7 +2553,6 @@ local function inspectPuzzle()
 		end
 	end
 
-	-- 3. ReplicatedStorage / ReplicatedFirst puzzle objects
 	for _, svcName in ipairs({"ReplicatedStorage", "ReplicatedFirst"}) do
 		local svc = game:FindFirstChild(svcName)
 		if svc then
@@ -2397,7 +2577,6 @@ local function inspectPuzzle()
 		end
 	end
 
-	-- 4. Remotes
 	print("[INSPECT] --- Remotes mentioning puzzle keywords ---")
 	local okG, gDesc = pcall(function() return game:GetDescendants() end)
 	if okG and gDesc then
@@ -2414,7 +2593,6 @@ local function inspectPuzzle()
 		end
 	end
 
-	-- 5. Clues (texts/decals/sounds) nearby / keyword named
 	print("[INSPECT] --- Clues (texts/decals/sounds) ---")
 	if okD and desc then
 		local clueCount = 0
@@ -2426,9 +2604,7 @@ local function inspectPuzzle()
 				local t = obj.Text
 				if t and #t > 0 and (#t <= 40) and (t:match("%d") or hasInspectKeyword(t)) then
 					clueCount += 1
-					if clueCount <= 60 then
-						print(string.format("[INSPECT] TEXT %q -> %s", t, obj:GetFullName()))
-					end
+					if clueCount <= 60 then print(string.format("[INSPECT] TEXT %q -> %s", t, obj:GetFullName())) end
 				end
 			elseif obj:IsA("Decal") or obj:IsA("Texture") then
 				local tid = obj.Texture or ""
@@ -2453,7 +2629,6 @@ local function inspectPuzzle()
 		end
 	end
 
-	-- 6. Nearby LocalScripts / ModuleScripts static read
 	print("[INSPECT] --- Nearby scripts static read ---")
 	if okD and desc then
 		local scriptCount = 0
@@ -2478,7 +2653,6 @@ local function inspectPuzzle()
 		if scriptCount == 0 then print("[INSPECT] (no nearby puzzle scripts found)") end
 	end
 
-	-- 7. Player inventory
 	print("[INSPECT] --- Player inventory puzzle items ---")
 	local containers = {LP:FindFirstChild("Backpack"), LP.Character}
 	for _, cont in ipairs(containers) do
@@ -2576,7 +2750,6 @@ if R.close then R.close.Activated:Connect(function() setPanelOpen(false) end) en
 if headerBar then drag(panel, headerBar, nil, nil, clampPanel) end
 drag(fab, fab, togglePanel, clampFabPos, clampFabPos)
 
--- FAB press pop (when closed)
 fab.InputBegan:Connect(function(inp)
 	if panelOpen then return end
 	if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -2639,13 +2812,12 @@ if R.hitboxRow then
 	R.hitboxRow.Activated:Connect(function() setHitboxViewer(not HITBOX.on) end)
 end
 
-if R.fleeRow then
-	R.fleeRow.Activated:Connect(function()
-		SETTINGS.autoFlee = not SETTINGS.autoFlee
-		if R.paintFlee then R.paintFlee(SETTINGS.autoFlee) end
-		say(SETTINGS.autoFlee and "auto-flee on" or "auto-flee off", SETTINGS.autoFlee and Color3.fromRGB(255, 180, 120) or nil)
-		if SETTINGS.autoFlee then task.spawn(scanSmilers) end
-	end)
+if R.pathRow then
+	R.pathRow.Activated:Connect(function() setPathfinder(not PATHFINDER.on) end)
+end
+
+if R.noclipRow then
+	R.noclipRow.Activated:Connect(function() setNoclip(not NOCLIP.on) end)
 end
 
 if R.interactRow then
@@ -2674,15 +2846,11 @@ if R.healRow then
 end
 
 if R.swordRow then
-	R.swordRow.Activated:Connect(function()
-		setAutoSword(not AUTO_SWORD.enabled)
-	end)
+	R.swordRow.Activated:Connect(function() setAutoSword(not AUTO_SWORD.enabled) end)
 end
 
 if R.reachRow then
-	R.reachRow.Activated:Connect(function()
-		setSwordReach(not SWORD_REACH.enabled)
-	end)
+	R.reachRow.Activated:Connect(function() setSwordReach(not SWORD_REACH.enabled) end)
 end
 
 if R.solve then
@@ -2734,7 +2902,9 @@ end)
 LP.CharacterAdded:Connect(function()
 	task.wait(1.2)
 	if not busy then say("respawned - ready") end
-	FLEE.active = false; FLEE.savedSpeed = nil; FLEE.char = nil
+	if NOCLIP.on then
+		task.defer(function() pcall(applyNoclip) end)
+	end
 	if ESP.on then
 		task.defer(function() clearESP(); task.wait(0.5); pcall(espScan) end)
 	end
@@ -2763,5 +2933,5 @@ end)
 resizeUI()
 setPanelOpen(true, true)
 
-print("[PM 6:06 Hub] v0.11.0 loaded | Parent: " .. parentName)
+print("[PM 6:06 Hub] v0.12.0 loaded | Parent: " .. parentName)
 say("loaded (" .. parentName .. ")", ACCENT)
