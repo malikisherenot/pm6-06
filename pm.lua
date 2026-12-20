@@ -1,8 +1,9 @@
--- PM 6:06 Mobile Hub v0.10.4
+-- PM 6:06 Mobile Hub v0.11.0
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
 
 local okCG, CoreGui = pcall(function() return game:GetService("CoreGui") end)
 if not okCG then CoreGui = nil; warn("[PM606] CoreGui not accessible") end
@@ -50,11 +51,15 @@ local AUTO_SWORD = {
 }
 
 local SWORD_REACH = {
-	enabled = false, extraStuds = 12,
+	enabled = false, extraStuds = 20,
 	saved = {}, running = false,
 }
 
 local HITBOX = { on = false, tagged = {}, running = false }
+
+-- Forward declarations for closures used during UI build
+local applyReachToAllSwords
+local tween
 
 local function testParent(p)
 	if not p then return false end
@@ -91,6 +96,34 @@ end
 cleanOldGuis()
 local uiParent, parentName = getSafeParent()
 print("[PM606] Using parent: " .. parentName)
+
+tween = function(obj, props, duration, style, dir)
+	if not obj then return nil end
+	local info = TweenInfo.new(duration or 0.18, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out)
+	local t = TweenService:Create(obj, info, props)
+	t:Play()
+	return t
+end
+
+local function animateButton(btn)
+	if not btn then return end
+	local scale = Instance.new("UIScale", btn)
+	scale.Scale = 1
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			tween(scale, {Scale = 0.94}, 0.08)
+		end
+	end)
+	local function release()
+		tween(scale, {Scale = 1}, 0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	end
+	btn.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			release()
+		end
+	end)
+	btn.MouseLeave:Connect(release)
+end
 
 local function getRoot()
 	local c = LP.Character
@@ -161,7 +194,6 @@ local function getSwordCached()
 	return t
 end
 
--- Find the sword's hit part: hitbox-named > blade/edge/tip > largest non-handle part
 local function findSwordHitPart(sword)
 	if not sword then return nil end
 	for _, p in ipairs(sword:GetDescendants()) do
@@ -346,7 +378,7 @@ adornFolder.Parent = uiParent
 
 local PANEL_W = 340
 local PANEL_H = 460
-local PAGE_H = 620
+local PAGE_H = 660
 
 local function drag(frame, handle, onTap, onRelease, clampFn)
 	handle.InputBegan:Connect(function(input)
@@ -373,22 +405,34 @@ local function drag(frame, handle, onTap, onRelease, clampFn)
 end
 
 local fab
-local panel = Instance.new("Frame")
+local panel = Instance.new("CanvasGroup")
 panel.Name = "MainPanel"
 panel.AnchorPoint = Vector2.new(0, 0)
 panel.Position = UDim2.fromOffset(20, 60)
 panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
-panel.BackgroundColor3 = BG_TOP
+panel.BackgroundTransparency = 1
 panel.BorderSizePixel = 0
 panel.Visible = true
 panel.Parent = gui
 Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 16)
 
+local panelScale = Instance.new("UIScale", panel)
+panelScale.Scale = 1
+
+local panelBg = Instance.new("Frame")
+panelBg.Name = "Bg"
+panelBg.Size = UDim2.new(1, 0, 1, 0)
+panelBg.BackgroundColor3 = BG_TOP
+panelBg.BorderSizePixel = 0
+panelBg.ZIndex = 0
+panelBg.Parent = panel
+Instance.new("UICorner", panelBg).CornerRadius = UDim.new(0, 16)
+
 local grad = Instance.new("UIGradient")
 grad.Color = ColorSequence.new({ColorSequenceKeypoint.new(0, BG_TOP), ColorSequenceKeypoint.new(1, BG_BOTTOM)})
-grad.Rotation = 90; grad.Parent = panel
+grad.Rotation = 90; grad.Parent = panelBg
 
-local pStroke = Instance.new("UIStroke", panel)
+local pStroke = Instance.new("UIStroke", panelBg)
 pStroke.Color = ACCENT; pStroke.Thickness = 1.2; pStroke.Transparency = 0.65
 
 fab = Instance.new("TextButton")
@@ -404,7 +448,10 @@ fab.TextColor3 = Color3.fromRGB(230, 255, 240)
 fab.AutoButtonColor = false; fab.ZIndex = 50; fab.Parent = gui
 Instance.new("UICorner", fab).CornerRadius = UDim.new(1, 0)
 
-local R = {tabs = {}, pages = {}, CATS = {}, filterRow = {}, filterPaint = {}}
+local fabScale = Instance.new("UIScale", fab)
+fabScale.Scale = 1
+
+local R = {tabs = {}, pages = {}, CATS = {}, filterRow = {}, filterPaint = {}, buttons = {}}
 
 local function say(text, color)
 	if R.status then R.status.Text = text; R.status.TextColor3 = color or TEXT_DIM end
@@ -439,7 +486,7 @@ local buildOk, buildErr = pcall(function()
 	local ver = Instance.new("TextLabel")
 	ver.Position = UDim2.fromOffset(108, 14); ver.Size = UDim2.fromOffset(50, 16)
 	ver.BackgroundTransparency = 1; ver.Font = Enum.Font.Gotham; ver.TextSize = 10
-	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.10.4"; ver.Parent = headerBar
+	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.11.0"; ver.Parent = headerBar
 
 	local close = Instance.new("TextButton")
 	close.AnchorPoint = Vector2.new(1, 0.5); close.Position = UDim2.new(1, -10, 0.5, 0)
@@ -449,6 +496,7 @@ local buildOk, buildErr = pcall(function()
 	close.Parent = headerBar
 	Instance.new("UICorner", close).CornerRadius = UDim.new(0, 8)
 	R.close = close
+	table.insert(R.buttons, close)
 
 	local strip = Instance.new("Frame")
 	strip.Position = UDim2.fromOffset(12, 48); strip.Size = UDim2.new(1, -24, 0, 30)
@@ -475,13 +523,42 @@ local buildOk, buildErr = pcall(function()
 	content.CanvasSize = UDim2.new(0, 0, 0, PAGE_H)
 	content.Parent = panel; R.content = content
 
-	local function selectTab(index)
+	local function selectTab(index, instant)
+		R.activeTab = index
 		for i, tab in ipairs(R.tabs) do
 			local active = i == index
-			tab.TextColor3 = active and Color3.fromRGB(10, 30, 22) or TEXT_DIM
-			R.pages[i].Visible = active
+			local targetColor = active and Color3.fromRGB(10, 30, 22) or TEXT_DIM
+			if instant then tab.TextColor3 = targetColor else tween(tab, {TextColor3 = targetColor}, 0.15) end
+			local page = R.pages[i]
+			if active then
+				page.Visible = true
+				if instant then
+					page.Position = UDim2.fromOffset(0, 0)
+					page.GroupTransparency = 0
+				else
+					page.Position = UDim2.fromOffset(0, 8)
+					page.GroupTransparency = 1
+					tween(page, {Position = UDim2.fromOffset(0, 0), GroupTransparency = 0}, 0.2)
+				end
+			else
+				if page.Visible then
+					if instant then
+						page.Visible = false
+					else
+						tween(page, {GroupTransparency = 1, Position = UDim2.fromOffset(0, -6)}, 0.12)
+						task.delay(0.12, function()
+							if R.activeTab ~= i then page.Visible = false end
+						end)
+					end
+				end
+			end
 		end
-		R.tabPill.Position = UDim2.new((index - 1) / tabCount, 3, 0, 3)
+		local newPillPos = UDim2.new((index - 1) / tabCount, 3, 0, 3)
+		if instant then
+			R.tabPill.Position = newPillPos
+		else
+			tween(R.tabPill, {Position = newPillPos}, 0.18)
+		end
 		if R.content then R.content.CanvasPosition = Vector2.new(0, 0) end
 	end
 	R.selectTab = selectTab
@@ -495,9 +572,12 @@ local buildOk, buildErr = pcall(function()
 		R.tabs[i] = tab
 		tab.Activated:Connect(function() selectTab(i) end)
 
-		local page = Instance.new("Frame")
+		local page = Instance.new("CanvasGroup")
 		page.Size = UDim2.new(1, 0, 0, PAGE_H)
-		page.BackgroundTransparency = 1; page.Visible = false; page.Parent = content
+		page.BackgroundTransparency = 1
+		page.GroupTransparency = 0
+		page.Visible = false
+		page.Parent = content
 		R.pages[i] = page
 	end
 
@@ -508,6 +588,7 @@ local buildOk, buildErr = pcall(function()
 	tpBtn.Text = "TELEPORT TO EXIT"; tpBtn.AutoButtonColor = false; tpBtn.Parent = R.pages[1]
 	Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 11)
 	R.tp = tpBtn
+	table.insert(R.buttons, tpBtn)
 
 	local hint1 = Instance.new("TextLabel")
 	hint1.Position = UDim2.fromOffset(18, 68); hint1.Size = UDim2.new(1, -36, 0, 80)
@@ -542,15 +623,17 @@ local buildOk, buildErr = pcall(function()
 		Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
 		local onCol = accentColor or ACCENT_DIM
-		local function paint(on)
-			if on then
-				track.BackgroundColor3 = onCol
-				knob.Position = UDim2.new(1, -17, 0, 3)
-				knob.BackgroundColor3 = Color3.fromRGB(230, 255, 240)
+		local function paint(on, instant)
+			local knobPos = on and UDim2.new(1, -17, 0, 3) or UDim2.fromOffset(3, 3)
+			local knobCol = on and Color3.fromRGB(230, 255, 240) or Color3.fromRGB(150, 158, 172)
+			local trackCol = on and onCol or BG_CHIP_OFF
+			if instant then
+				track.BackgroundColor3 = trackCol
+				knob.Position = knobPos
+				knob.BackgroundColor3 = knobCol
 			else
-				track.BackgroundColor3 = BG_CHIP_OFF
-				knob.Position = UDim2.fromOffset(3, 3)
-				knob.BackgroundColor3 = Color3.fromRGB(150, 158, 172)
+				tween(track, {BackgroundColor3 = trackCol}, 0.16)
+				tween(knob, {Position = knobPos, BackgroundColor3 = knobCol}, 0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 			end
 		end
 		return row, paint, text
@@ -592,6 +675,9 @@ local buildOk, buildErr = pcall(function()
 		knob.ZIndex = 2; knob.Parent = track
 		Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
+		local knobScale = Instance.new("UIScale", knob)
+		knobScale.Scale = 1
+
 		local value = defaultV
 		local function setVal(v, silent)
 			value = math.clamp(v, minV, maxV)
@@ -613,7 +699,9 @@ local buildOk, buildErr = pcall(function()
 		end
 		track.InputBegan:Connect(function(inp)
 			if inp.UserInputType ~= Enum.UserInputType.Touch and inp.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-			dragging = true; upd(inp)
+			dragging = true
+			tween(knobScale, {Scale = 1.25}, 0.08)
+			upd(inp)
 		end)
 		UserInputService.InputChanged:Connect(function(inp)
 			if not dragging then return end
@@ -623,6 +711,7 @@ local buildOk, buildErr = pcall(function()
 		UserInputService.InputEnded:Connect(function(inp)
 			if dragging and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1) then
 				dragging = false
+				tween(knobScale, {Scale = 1}, 0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 			end
 		end)
 		return row
@@ -661,7 +750,7 @@ local buildOk, buildErr = pcall(function()
 	local CAT_ORDER = {"exit","door","wall","button","keypad","lever","code","prompt","smiler"}
 	for i, key in ipairs(CAT_ORDER) do
 		local row, paint = switchRow(R.pages[2], CATS[key][2], 224 + (i - 1) * 34, CATS[key][1])
-		R.filterRow[key] = row; R.filterPaint[key] = paint; paint(true)
+		R.filterRow[key] = row; R.filterPaint[key] = paint; paint(true, true)
 	end
 
 	-- AUTO
@@ -675,7 +764,12 @@ local buildOk, buildErr = pcall(function()
 	sliderRow(R.pages[3], "Auto Detect Pad", 278, 1, 12, 5, function(v) AUTO_SWORD.pad = v end, " st")
 	sliderRow(R.pages[3], "Swing Delay", 326, 50, 500, 120, function(v) AUTO_SWORD.minDelay = v / 1000 end, " ms")
 	local reachRow, paintReach = switchRow(R.pages[3], "Manual Sword Reach", 376)
-	sliderRow(R.pages[3], "Extra Blade Length", 410, 0, 40, 12, function(v) SWORD_REACH.extraStuds = v end, " st")
+	sliderRow(R.pages[3], "Extra Blade Length", 410, 0, 200, 20, function(v)
+		SWORD_REACH.extraStuds = v
+		if SWORD_REACH.enabled and applyReachToAllSwords then
+			pcall(applyReachToAllSwords)
+		end
+	end, " st")
 	R.fleeRow = fleeRow; R.paintFlee = paintFlee
 	R.interactRow = interactRow; R.paintInteract = paintInteract
 	R.hasteRow = hasteRow; R.paintHaste = paintHaste
@@ -687,7 +781,7 @@ local buildOk, buildErr = pcall(function()
 	hintAuto.Position = UDim2.fromOffset(18, 464); hintAuto.Size = UDim2.new(1, -36, 0, 80)
 	hintAuto.BackgroundTransparency = 1; hintAuto.Font = Enum.Font.Gotham; hintAuto.TextSize = 10
 	hintAuto.TextWrapped = true; hintAuto.TextYAlignment = Enum.TextYAlignment.Top; hintAuto.TextColor3 = TEXT_MUTED
-	hintAuto.Text = "Auto Detect Pad = how close the boss needs to be for Auto-Sword to swing. Manual Sword Reach actually stretches your blade physically — restores when turned off."
+	hintAuto.Text = "Auto Detect Pad = how close the boss needs to be for Auto-Sword to swing. Manual Sword Reach stretches your blade physically (0–200 st) — restores when turned off."
 	hintAuto.Parent = R.pages[3]
 
 	-- TOOLS
@@ -709,6 +803,7 @@ local buildOk, buildErr = pcall(function()
 		preset.AutoButtonColor = false; preset.Parent = R.pages[4]
 		Instance.new("UICorner", preset).CornerRadius = UDim.new(0, 7)
 		preset.Activated:Connect(function() codeBox.Text = code end)
+		table.insert(R.buttons, preset)
 	end
 
 	local solveBtn = Instance.new("TextButton")
@@ -718,6 +813,7 @@ local buildOk, buildErr = pcall(function()
 	solveBtn.Text = "RUN SOLVER"; solveBtn.AutoButtonColor = false; solveBtn.Parent = R.pages[4]
 	Instance.new("UICorner", solveBtn).CornerRadius = UDim.new(0, 9)
 	R.solve = solveBtn
+	table.insert(R.buttons, solveBtn)
 
 	local farmBtn = Instance.new("TextButton")
 	farmBtn.Position = UDim2.fromOffset(14, 118); farmBtn.Size = UDim2.new(1, -28, 0, 38)
@@ -726,20 +822,31 @@ local buildOk, buildErr = pcall(function()
 	farmBtn.Text = "AUTO FARM ICHOR"; farmBtn.AutoButtonColor = false; farmBtn.Parent = R.pages[4]
 	Instance.new("UICorner", farmBtn).CornerRadius = UDim.new(0, 9)
 	R.farm = farmBtn
+	table.insert(R.buttons, farmBtn)
 
 	local dumpBtn = Instance.new("TextButton")
-	dumpBtn.Position = UDim2.fromOffset(14, 162); dumpBtn.Size = UDim2.new(1, -28, 0, 34)
+	dumpBtn.Position = UDim2.fromOffset(14, 162); dumpBtn.Size = UDim2.new(1, -28, 0, 32)
 	dumpBtn.BackgroundColor3 = Color3.fromRGB(45, 70, 110); dumpBtn.BorderSizePixel = 0
 	dumpBtn.Font = Enum.Font.GothamBold; dumpBtn.TextSize = 11; dumpBtn.TextColor3 = TEXT_BRIGHT
 	dumpBtn.Text = "DEBUG DUMP (ESP)"; dumpBtn.AutoButtonColor = false; dumpBtn.Parent = R.pages[4]
 	Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 8)
 	R.dump = dumpBtn
+	table.insert(R.buttons, dumpBtn)
+
+	local inspectBtn = Instance.new("TextButton")
+	inspectBtn.Position = UDim2.fromOffset(14, 198); inspectBtn.Size = UDim2.new(1, -28, 0, 34)
+	inspectBtn.BackgroundColor3 = Color3.fromRGB(110, 60, 140); inspectBtn.BorderSizePixel = 0
+	inspectBtn.Font = Enum.Font.GothamBold; inspectBtn.TextSize = 11; inspectBtn.TextColor3 = TEXT_BRIGHT
+	inspectBtn.Text = "PUZZLE / LEVER SCANNER"; inspectBtn.AutoButtonColor = false; inspectBtn.Parent = R.pages[4]
+	Instance.new("UICorner", inspectBtn).CornerRadius = UDim.new(0, 8)
+	R.inspect = inspectBtn
+	table.insert(R.buttons, inspectBtn)
 
 	local hint2 = Instance.new("TextLabel")
-	hint2.Position = UDim2.fromOffset(18, 200); hint2.Size = UDim2.new(1, -36, 0, 50)
+	hint2.Position = UDim2.fromOffset(18, 240); hint2.Size = UDim2.new(1, -36, 0, 60)
 	hint2.BackgroundTransparency = 1; hint2.Font = Enum.Font.Gotham; hint2.TextSize = 10
 	hint2.TextWrapped = true; hint2.TextYAlignment = Enum.TextYAlignment.Top; hint2.TextColor3 = TEXT_MUTED
-	hint2.Text = "DEBUG DUMP prints tagged ESP entries and nearby interactables to the console."
+	hint2.Text = "DEBUG DUMP prints tagged ESP entries. PUZZLE SCANNER searches nearby levers, models, ReplicatedStorage, remotes, clues, and scripts for the answer."
 	hint2.Parent = R.pages[4]
 
 	-- Footer
@@ -769,14 +876,16 @@ local buildOk, buildErr = pcall(function()
 	reset.Parent = panel
 	Instance.new("UICorner", reset).CornerRadius = UDim.new(0, 7)
 	R.reset = reset
+	table.insert(R.buttons, reset)
 
-	selectTab(1)
+	selectTab(1, true)
 	R.paintEsp = paintEsp; R.espRow = espRow
 	R.paintFB = paintFB; R.fullbrightRow = fullbrightRow
 	R.paintTracer = paintTracer; R.tracerRow = tracerRow
 end)
 
 if not buildOk then warn("[PM606] UI build failed: " .. tostring(buildErr)) end
+for _, b in ipairs(R.buttons) do animateButton(b) end
 print("[PM606] GUI created | parent=" .. parentName .. " | enabled=" .. tostring(gui.Enabled))
 
 local function getViewport()
@@ -795,12 +904,19 @@ end
 
 local function clampFabPos()
 	if not fab then return end
-	local vp = getViewport(); local size = fab.AbsoluteSize
-	if size.X < 1 then size = Vector2.new(52, 52) end
-	local bx, by = fab.Position.X.Offset, fab.Position.Y.Offset
-	bx = math.clamp(bx, size.X + 8, math.max(size.X + 8, vp.X - 8))
-	by = math.clamp(by, size.Y + 8, math.max(size.Y + 8, vp.Y - 8))
-	fab.Position = UDim2.fromOffset(bx, by)
+	local vp = getViewport()
+	local size = fab.AbsoluteSize
+	if (not size or size.X < 1) or (fabScale and fabScale.Scale < 0.5) then
+		size = Vector2.new(52, 52)
+	end
+	local pos = fab.Position
+	local absX = pos.X.Scale * vp.X + pos.X.Offset
+	local absY = pos.Y.Scale * vp.Y + pos.Y.Offset
+	local left = absX - size.X
+	local top = absY - size.Y
+	left = math.clamp(left, 8, math.max(8, vp.X - size.X - 8))
+	top = math.clamp(top, 8, math.max(8, vp.Y - size.Y - 8))
+	fab.Position = UDim2.fromOffset(left + size.X, top + size.Y)
 end
 
 local didInitPos = false
@@ -820,7 +936,7 @@ local function resizeUI()
 end
 
 -- ============================================================
--- ESP (unchanged from v0.10.3)
+-- ESP
 -- ============================================================
 
 local CATS = R.CATS or {}
@@ -1214,7 +1330,7 @@ for key, row in pairs(R.filterRow or {}) do
 	row.Activated:Connect(function() toggleCategory(key) end)
 end
 
--- Tracers (unchanged)
+-- Tracers
 local TRACERS = {on = false, lines = {}, running = false}
 local HAS_DRAWING = false
 do
@@ -1785,7 +1901,7 @@ local function setHitboxViewer(on)
 end
 
 -- ============================================================
--- MANUAL SWORD REACH (new)
+-- MANUAL SWORD REACH
 -- ============================================================
 
 local function findLongestAxis(size)
@@ -1816,7 +1932,7 @@ local function applyReachToSword(sword)
 	end
 end
 
-local function applyReachToAllSwords()
+applyReachToAllSwords = function()
 	local char = LP.Character
 	local bp = LP:FindFirstChild("Backpack")
 	for _, cont in ipairs({char, bp}) do
@@ -2074,22 +2190,409 @@ local function solveKeypad(code)
 	return false, "code entered, door unchanged"
 end
 
--- Wiring
-local panelOpen = true
-local lastToggle = 0
-local function setPanelOpen(open)
-	panelOpen = open; panel.Visible = open; fab.Visible = not open
-	if open then clampPanel() else fab.Text = "PM"; clampFabPos() end
+-- ============================================================
+-- PUZZLE / LEVER STATIC INSPECTOR
+-- ============================================================
+
+local INSPECT_KEYWORDS = {
+	"lever","switch","puzzle","combo","sequence","solve","answer","target",
+	"correct","solution","valve","crank","dial","keypad","code","button",
+	"submit","check","password","pin","digit","state","pressed"
+}
+
+local function hasInspectKeyword(name)
+	if not name then return false end
+	local n = tostring(name):lower()
+	for _, k in ipairs(INSPECT_KEYWORDS) do
+		if n:find(k, 1, true) then return true end
+	end
+	return false
 end
+
+local function dumpAttrs(obj, prefix)
+	if not obj then return end
+	local ok, attrs = pcall(function() return obj:GetAttributes() end)
+	if not ok or not attrs then return end
+	for k, v in pairs(attrs) do
+		print(string.format("[INSPECT] %s attr %s = %s", prefix, tostring(k), tostring(v)))
+	end
+end
+
+local function dumpValues(container, prefix, maxCount)
+	if not container then return end
+	maxCount = maxCount or 30
+	local count = 0
+	for _, d in ipairs(container:GetDescendants()) do
+		if d:IsA("ValueBase") then
+			count += 1
+			if count <= maxCount then
+				print(string.format("[INSPECT] %s value %s %s = %s", prefix, d.ClassName, d.Name, tostring(d.Value)))
+			end
+		end
+	end
+	if count > maxCount then
+		print(string.format("[INSPECT] %s ... (%d more values omitted)", prefix, count - maxCount))
+	end
+end
+
+local function dumpSounds(container, prefix)
+	if not container then return end
+	for _, d in ipairs(container:GetDescendants()) do
+		if d:IsA("Sound") then
+			print(string.format("[INSPECT] %s sound %s SoundId=%s Playing=%s", prefix, d.Name, tostring(d.SoundId), tostring(d.Playing)))
+		end
+	end
+end
+
+local function dumpVisuals(container, prefix, limit)
+	if not container then return end
+	limit = limit or 25
+	local shown = 0
+	for _, d in ipairs(container:GetDescendants()) do
+		if shown >= limit then break end
+		if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+			local t = d.Text
+			if t and #t > 0 then
+				shown += 1
+				print(string.format("[INSPECT] %s text [%s] %s -> %s", prefix, d.ClassName, t, d:GetFullName()))
+			end
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			shown += 1
+			print(string.format("[INSPECT] %s decal [%s] %s -> %s", prefix, d.ClassName, tostring(d.Texture), d:GetFullName()))
+		end
+	end
+end
+
+local function tryReadScript(obj)
+	if not obj then return end
+	-- Try decompile first (if executor provides it)
+	local okDec, dec = pcall(function() return decompile and decompile(obj) end)
+	if okDec and dec and type(dec) == "string" then
+		print("[INSPECT]   decompiled length=" .. #dec)
+		local lines = {}
+		for line in dec:gmatch("[^\r\n]+") do
+			table.insert(lines, line)
+		end
+		local matched = 0
+		for _, line in ipairs(lines) do
+			if hasInspectKeyword(line) or line:find("%d%d%d") or line:find("solution") or line:find("answer") then
+				matched += 1
+				if matched <= 40 then
+					print("[INSPECT]   SRC: " .. line)
+				end
+			end
+		end
+		if matched > 40 then print("[INSPECT]   ... (" .. (matched - 40) .. " more matching lines)") end
+		return
+	end
+	-- Fallback: bytecode length only
+	local okByte, bytecode = pcall(function() return getscriptbytecode and getscriptbytecode(obj) end)
+	if okByte and bytecode then
+		print("[INSPECT]   bytecode length=" .. #tostring(bytecode))
+	end
+end
+
+local function inspectPuzzle()
+	local t0 = tick()
+	print("[INSPECT] ================ PUZZLE / LEVER SCAN ================")
+	local root = getRoot()
+	if not root then
+		print("[INSPECT] no character root")
+		return
+	end
+	local rp = root.Position
+	print(string.format("[INSPECT] player pos = %s", tostring(rp)))
+
+	local seenObjs = {}
+	local function markSeen(o)
+		if seenObjs[o] then return false end
+		seenObjs[o] = true
+		return true
+	end
+
+	-- 1. Nearby parts within 60 studs
+	local okB, nearby = pcall(function() return Workspace:GetPartBoundsInRadius(rp, 60) end)
+	if okB and nearby then
+		print(string.format("[INSPECT] nearby parts (60 st): %d", #nearby))
+		for _, part in ipairs(nearby) do
+			if part:IsA("BasePart") then
+				local ownKw = hasInspectKeyword(part.Name)
+				local hasClick = part:FindFirstChildOfClass("ClickDetector") ~= nil
+				local hasPrompt = part:FindFirstChildOfClass("ProximityPrompt") ~= nil
+				local parentModel = part.Parent
+				local parentKw = parentModel and hasInspectKeyword(parentModel.Name)
+				if (ownKw or hasClick or hasPrompt or parentKw) and markSeen(part) then
+					print(string.format("[INSPECT] PART %s [%s] pos=%s rot=%s size=%s collide=%s transp=%.2f",
+						part:GetFullName(), part.ClassName, tostring(part.Position), tostring(part.Orientation),
+						tostring(part.Size), tostring(part.CanCollide), part.Transparency))
+					dumpAttrs(part, "part")
+					if part.Parent and part.Parent ~= Workspace then
+						dumpAttrs(part.Parent, "parent(" .. part.Parent.Name .. ")")
+					end
+					local cd = part:FindFirstChildOfClass("ClickDetector")
+					if cd then
+						print(string.format("[INSPECT]   ClickDetector MaxDist=%s", tostring(cd.MaxActivationDistance)))
+					end
+					local pr = part:FindFirstChildOfClass("ProximityPrompt")
+					if pr then
+						print(string.format("[INSPECT]   ProximityPrompt Action=%s Object=%s Hold=%s",
+							tostring(pr.ActionText), tostring(pr.ObjectText), tostring(pr.HoldDuration)))
+					end
+					local container = part
+					if part.Parent and (part.Parent:IsA("Model") or part.Parent:IsA("Folder")) then
+						local cnt = 0
+						for _, d in ipairs(part.Parent:GetDescendants()) do
+							cnt += 1
+							if cnt > 400 then break end
+						end
+						if cnt <= 400 then container = part.Parent end
+					end
+					dumpValues(container, "lever-model", 20)
+					dumpSounds(container, "lever-model")
+					dumpVisuals(container, "lever-model", 15)
+				end
+			end
+		end
+	end
+
+	-- 2. Workspace models/folders with puzzle keywords
+	local okD, desc = pcall(function() return Workspace:GetDescendants() end)
+	if okD and desc then
+		local scanned = 0
+		for _, obj in ipairs(desc) do
+			scanned += 1
+			if scanned > 150000 then break end
+			if (obj:IsA("Model") or obj:IsA("Folder")) and hasInspectKeyword(obj.Name) then
+				if markSeen(obj) then
+					print(string.format("[INSPECT] MODEL %s [%s]", obj:GetFullName(), obj.ClassName))
+					dumpAttrs(obj, "model")
+					dumpValues(obj, "model", 25)
+				end
+			end
+		end
+	end
+
+	-- 3. ReplicatedStorage / ReplicatedFirst puzzle objects
+	for _, svcName in ipairs({"ReplicatedStorage", "ReplicatedFirst"}) do
+		local svc = game:FindFirstChild(svcName)
+		if svc then
+			local okRS, rsDesc = pcall(function() return svc:GetDescendants() end)
+			if okRS and rsDesc then
+				for _, obj in ipairs(rsDesc) do
+					local pName = obj.Parent and obj.Parent.Name or ""
+					if hasInspectKeyword(obj.Name) or hasInspectKeyword(pName) then
+						if markSeen(obj) then
+							print(string.format("[INSPECT] %s %s [%s]", svcName, obj:GetFullName(), obj.ClassName))
+							dumpAttrs(obj, svcName)
+							if obj:IsA("ValueBase") then
+								print(string.format("[INSPECT]   value = %s", tostring(obj.Value)))
+							elseif obj:IsA("ModuleScript") or obj:IsA("LocalScript") then
+								print("[INSPECT]   (script — attempting static read)")
+								tryReadScript(obj)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 4. Remotes
+	print("[INSPECT] --- Remotes mentioning puzzle keywords ---")
+	local okG, gDesc = pcall(function() return game:GetDescendants() end)
+	if okG and gDesc then
+		local scanned = 0
+		for _, obj in ipairs(gDesc) do
+			scanned += 1
+			if scanned > 200000 then break end
+			if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("BindableEvent") or obj:IsA("BindableFunction") then
+				local pName = obj.Parent and obj.Parent.Name or ""
+				if hasInspectKeyword(obj.Name) or hasInspectKeyword(pName) then
+					print(string.format("[INSPECT] REMOTE %s [%s]", obj:GetFullName(), obj.ClassName))
+				end
+			end
+		end
+	end
+
+	-- 5. Clues (texts/decals/sounds) nearby / keyword named
+	print("[INSPECT] --- Clues (texts/decals/sounds) ---")
+	if okD and desc then
+		local clueCount = 0
+		local scanned = 0
+		for _, obj in ipairs(desc) do
+			scanned += 1
+			if scanned > 150000 then break end
+			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+				local t = obj.Text
+				if t and #t > 0 and (#t <= 40) and (t:match("%d") or hasInspectKeyword(t)) then
+					clueCount += 1
+					if clueCount <= 60 then
+						print(string.format("[INSPECT] TEXT %q -> %s", t, obj:GetFullName()))
+					end
+				end
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				local tid = obj.Texture or ""
+				if hasInspectKeyword(obj.Name) or tid:match("%d%d%d") then
+					clueCount += 1
+					if clueCount <= 60 then
+						print(string.format("[INSPECT] DECAL %s %s -> %s", obj.Name, tid, obj:GetFullName()))
+					end
+				end
+			elseif obj:IsA("Sound") then
+				local sid = obj.SoundId or ""
+				if hasInspectKeyword(obj.Name) or hasInspectKeyword(obj.Parent and obj.Parent.Name or "") then
+					clueCount += 1
+					if clueCount <= 40 then
+						print(string.format("[INSPECT] SOUND %s %s playing=%s -> %s", obj.Name, sid, tostring(obj.Playing), obj:GetFullName()))
+					end
+				end
+			end
+		end
+		if clueCount > 60 then
+			print(string.format("[INSPECT] ... %d clues total (%d omitted)", clueCount, clueCount - 60))
+		end
+	end
+
+	-- 6. Nearby LocalScripts / ModuleScripts static read
+	print("[INSPECT] --- Nearby scripts static read ---")
+	if okD and desc then
+		local scriptCount = 0
+		for _, obj in ipairs(desc) do
+			if obj:IsA("LocalScript") or obj:IsA("ModuleScript") then
+				local parentModel = obj:FindFirstAncestorOfClass("Model")
+				local near = false
+				if parentModel then
+					local mpart = parentModel.PrimaryPart or parentModel:FindFirstChildWhichIsA("BasePart", true)
+					if mpart and (mpart.Position - rp).Magnitude <= 120 then near = true end
+				end
+				if near or hasInspectKeyword(obj.Name) or hasInspectKeyword(parentModel and parentModel.Name or "") then
+					scriptCount += 1
+					if scriptCount <= 15 then
+						print(string.format("[INSPECT] SCRIPT %s [%s]", obj:GetFullName(), obj.ClassName))
+						dumpAttrs(obj, "script")
+						tryReadScript(obj)
+					end
+				end
+			end
+		end
+		if scriptCount == 0 then print("[INSPECT] (no nearby puzzle scripts found)") end
+	end
+
+	-- 7. Player inventory
+	print("[INSPECT] --- Player inventory puzzle items ---")
+	local containers = {LP:FindFirstChild("Backpack"), LP.Character}
+	for _, cont in ipairs(containers) do
+		if cont then
+			for _, obj in ipairs(cont:GetChildren()) do
+				if hasInspectKeyword(obj.Name) then
+					print(string.format("[INSPECT] ITEM %s [%s]", obj:GetFullName(), obj.ClassName))
+					dumpAttrs(obj, "item")
+				end
+			end
+		end
+	end
+
+	local ms = math.floor((tick() - t0) * 1000)
+	print(string.format("[INSPECT] ================ DONE (%d ms) ================", ms))
+end
+
+-- ============================================================
+-- Wiring
+-- ============================================================
+
+local panelOpen = true
+local panelAnimating = false
+local fabAnimating = false
+local lastToggle = 0
+
+local function setPanelOpen(open, instant)
+	panelOpen = open
+	if instant then
+		panelAnimating = false
+		fabAnimating = false
+		panel.Visible = open
+		panel.GroupTransparency = open and 0 or 1
+		panelScale.Scale = 1
+		fab.Visible = not open
+		fab.BackgroundTransparency = 0
+		fab.TextTransparency = 0
+		fab.Text = open and "X" or "PM"
+		fabScale.Scale = 1
+		if open then clampPanel() else clampFabPos() end
+		return
+	end
+
+	if open then
+		panelAnimating = true
+		panel.Visible = true
+		panel.GroupTransparency = 1
+		panelScale.Scale = 0.92
+		tween(panel, {GroupTransparency = 0}, 0.18)
+		tween(panelScale, {Scale = 1}, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		clampPanel()
+
+		fabAnimating = true
+		fab.Text = "X"
+		tween(fabScale, {Scale = 0.1}, 0.14)
+		tween(fab, {BackgroundTransparency = 1, TextTransparency = 1}, 0.14)
+		task.delay(0.15, function()
+			fabAnimating = false
+			if panelOpen then fab.Visible = false end
+		end)
+		task.delay(0.22, function() panelAnimating = false end)
+	else
+		panelAnimating = true
+		tween(panel, {GroupTransparency = 1}, 0.16)
+		tween(panelScale, {Scale = 0.9}, 0.16)
+		task.delay(0.17, function()
+			panelAnimating = false
+			if not panelOpen then panel.Visible = false end
+		end)
+
+		fabAnimating = true
+		fab.Visible = true
+		fab.Text = "PM"
+		fab.BackgroundTransparency = 1
+		fab.TextTransparency = 1
+		fabScale.Scale = 0.1
+		clampFabPos()
+		tween(fabScale, {Scale = 1}, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(fab, {BackgroundTransparency = 0, TextTransparency = 0}, 0.18)
+		task.delay(0.22, function()
+			fabAnimating = false
+			if panelOpen then fab.Visible = false end
+		end)
+	end
+end
+
 local function togglePanel()
 	local now = os.clock()
 	if now - lastToggle < 0.2 then return end
-	lastToggle = now; setPanelOpen(not panelOpen)
+	lastToggle = now
+	setPanelOpen(not panelOpen)
 end
 
 if R.close then R.close.Activated:Connect(function() setPanelOpen(false) end) end
 if headerBar then drag(panel, headerBar, nil, nil, clampPanel) end
 drag(fab, fab, togglePanel, clampFabPos, clampFabPos)
+
+-- FAB press pop (when closed)
+fab.InputBegan:Connect(function(inp)
+	if panelOpen then return end
+	if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+		tween(fabScale, {Scale = 0.9}, 0.08)
+	end
+end)
+local function fabRelease()
+	if panelOpen then return end
+	tween(fabScale, {Scale = 1}, 0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+end
+fab.InputEnded:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+		fabRelease()
+	end
+end)
+fab.MouseLeave:Connect(fabRelease)
 
 if R.tp then
 	R.tp.Activated:Connect(function()
@@ -2203,11 +2706,22 @@ if R.dump then
 	end)
 end
 
+if R.inspect then
+	R.inspect.Activated:Connect(function()
+		say("running puzzle scanner...", Color3.fromRGB(180, 130, 255))
+		task.spawn(function()
+			pcall(inspectPuzzle)
+			say("puzzle scan printed to console", ACCENT)
+		end)
+	end)
+end
+
 if R.reset then
 	R.reset.Activated:Connect(function()
-		lastVp = Vector2.new(); didInitPos = false; resizeUI(); setPanelOpen(true)
+		lastVp = Vector2.new(); didInitPos = false; resizeUI()
+		setPanelOpen(true, false)
 		fab.Position = UDim2.new(1, -18, 1, -100); clampFabPos()
-		if R.selectTab then R.selectTab(1) end
+		if R.selectTab then R.selectTab(1, true) end
 		say("ui reset")
 	end)
 end
@@ -2232,19 +2746,22 @@ task.spawn(function()
 		if gui and not gui.Parent then pcall(function() gui.Parent = uiParent or PlayerGui end) end
 		if gui and gui.Enabled ~= true then pcall(function() gui.Enabled = true end) end
 		if adornFolder and not adornFolder.Parent then pcall(function() adornFolder.Parent = uiParent end) end
-		if fab then
-			if panelOpen then
-				if fab.Visible then fab.Visible = false end
-			elseif not fab.Visible then
-				fab.Visible = true
-			end
+		if panel and panelOpen and not panelAnimating and not panel.Visible then
+			panel.Visible = true
+			panel.GroupTransparency = 0
+		end
+		if fab and not panelOpen and not fabAnimating and not fab.Visible then
+			fab.Visible = true
+			fab.BackgroundTransparency = 0
+			fab.TextTransparency = 0
+			fabScale.Scale = 1
 		end
 		resizeUI()
 	end
 end)
 
 resizeUI()
-setPanelOpen(true)
+setPanelOpen(true, true)
 
-print("[PM 6:06 Hub] v0.10.4 loaded | Parent: " .. parentName)
+print("[PM 6:06 Hub] v0.11.0 loaded | Parent: " .. parentName)
 say("loaded (" .. parentName .. ")", ACCENT)
