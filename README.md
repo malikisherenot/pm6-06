@@ -7,7 +7,7 @@ Mobile-friendly Roblox executor hub for PM 6:06. Single-file script with a dragg
 1. Run this in your executor:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/git-commits-ship/pm6-06/refs/heads/main/pm.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/malikisherenot/pm6-06/refs/heads/main/pm.lua"))()
 ```
 
    Or paste the contents of `pm.lua` directly.
