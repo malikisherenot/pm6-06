@@ -1,4 +1,4 @@
--- PM 6:06 Mobile Hub v0.10.2 (balanced / mobile-safe paste)
+-- PM 6:06 Mobile Hub v0.10.4
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
@@ -43,6 +43,18 @@ local SETTINGS = {
 	autoInteract = false, autoHaste = false, autoHeal = false,
 	healThreshold = 50, fakeWallXray = false, thirdPerson = false,
 }
+
+local AUTO_SWORD = {
+	enabled = false, running = false,
+	lastSwing = 0, minDelay = 0.12, pad = 5,
+}
+
+local SWORD_REACH = {
+	enabled = false, extraStuds = 12,
+	saved = {}, running = false,
+}
+
+local HITBOX = { on = false, tagged = {}, running = false }
 
 local function testParent(p)
 	if not p then return false end
@@ -107,6 +119,152 @@ local function scoreName(name)
 	return b
 end
 
+-- ============================================================
+-- Sword / Boss helpers + caches
+-- ============================================================
+
+local function getSwordToolRaw()
+	local char = LP.Character
+	if not char then return nil end
+	for _, t in ipairs(char:GetChildren()) do
+		if t:IsA("Tool") and t.Name:lower():find("sword") then return t end
+	end
+	local bp = LP:FindFirstChild("Backpack")
+	if bp then
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") and t.Name:lower():find("sword") then return t end
+		end
+	end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if root then
+		local ok, desc = pcall(function() return Workspace:GetDescendants() end)
+		if ok and desc then
+			for _, d in ipairs(desc) do
+				if d:IsA("Tool") and d.Name:lower():find("sword") then
+					local p = d:FindFirstChildWhichIsA("BasePart")
+					if p and (p.Position - root.Position).Magnitude < 30 then return d end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local SWORD_CACHE = {tool = nil, lastSearch = 0}
+local function getSwordCached()
+	if SWORD_CACHE.tool and SWORD_CACHE.tool.Parent then return SWORD_CACHE.tool end
+	local now = os.clock()
+	if now - SWORD_CACHE.lastSearch < 1.0 then return SWORD_CACHE.tool end
+	SWORD_CACHE.lastSearch = now
+	local t = getSwordToolRaw()
+	SWORD_CACHE.tool = t
+	return t
+end
+
+-- Find the sword's hit part: hitbox-named > blade/edge/tip > largest non-handle part
+local function findSwordHitPart(sword)
+	if not sword then return nil end
+	for _, p in ipairs(sword:GetDescendants()) do
+		if p:IsA("BasePart") then
+			local n = p.Name:lower()
+			if n:find("hitbox") or n:find("damage") or n:find("dmg") or n:find("touched") then
+				return p
+			end
+		end
+	end
+	for _, p in ipairs(sword:GetDescendants()) do
+		if p:IsA("BasePart") then
+			local n = p.Name:lower()
+			if n:find("blade") or n:find("edge") or n:find("tip") then return p end
+		end
+	end
+	local best, bestSize = nil, 0
+	for _, p in ipairs(sword:GetDescendants()) do
+		if p:IsA("BasePart") then
+			local n = p.Name:lower()
+			if n ~= "handle" and not n:find("grip") and not n:find("hilt") then
+				if p.Size.Magnitude > bestSize then best, bestSize = p, p.Size.Magnitude end
+			end
+		end
+	end
+	return best
+end
+
+local function getSwordBlade(sword) return findSwordHitPart(sword) end
+
+local function bladeHalfLength(blade)
+	if not blade then return 0 end
+	local s = blade.Size
+	return math.max(s.X, s.Y, s.Z) * 0.5
+end
+
+local function findBossRaw()
+	local root = getRoot()
+	local rootPos = root and root.Position
+	local best, bestScore = nil, -math.huge
+	local ok, desc = pcall(function() return Workspace:GetDescendants() end)
+	if not ok or not desc then return nil end
+	for _, m in ipairs(desc) do
+		if m:IsA("Model") and m ~= LP.Character then
+			local hum = m:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local n = m.Name:lower()
+				local score = 0
+				if n:find("smiling") then score = score + 10 end
+				if n:find("winner") then score = score + 10 end
+				if n:find("lord") then score = score + 8 end
+				if n:find("boss") then score = score + 6 end
+				if score > 0 then
+					local part = hum.RootPart or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
+					if part then
+						local dist = rootPos and (part.Position - rootPos).Magnitude or 0
+						local total = score * 1000 - dist
+						if total > bestScore then best, bestScore = m, total end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local BOSS_CACHE = {model = nil, lastScan = 0}
+local function getBossCached()
+	local now = os.clock()
+	if now - BOSS_CACHE.lastScan < 0.8 then return BOSS_CACHE.model end
+	BOSS_CACHE.lastScan = now
+	BOSS_CACHE.model = findBossRaw()
+	return BOSS_CACHE.model
+end
+
+local function getBossBoundsRaw(boss)
+	if not boss then return nil end
+	local ok, cf, size = pcall(function() return boss:GetBoundingBox() end)
+	if ok and cf and size then return cf.Position, size end
+	return nil
+end
+
+local BOSS_BOUNDS_CACHE = {center = nil, size = nil, last = 0, model = nil}
+local function getBossBoundsCached(boss)
+	local now = os.clock()
+	if BOSS_BOUNDS_CACHE.model == boss and now - BOSS_BOUNDS_CACHE.last < 0.1 then
+		return BOSS_BOUNDS_CACHE.center, BOSS_BOUNDS_CACHE.size
+	end
+	local c, s = getBossBoundsRaw(boss)
+	BOSS_BOUNDS_CACHE.model = boss
+	BOSS_BOUNDS_CACHE.center = c
+	BOSS_BOUNDS_CACHE.size = s
+	BOSS_BOUNDS_CACHE.last = now
+	return c, s
+end
+
+local function isInsideBounds(pos, center, size, pad)
+	local half = size / 2 + Vector3.new(pad, pad, pad)
+	return math.abs(pos.X - center.X) <= half.X
+		and math.abs(pos.Y - center.Y) <= half.Y
+		and math.abs(pos.Z - center.Z) <= half.Z
+end
+
 local function scanForExits()
 	local r = getRoot(); local origin = r and r.Position or Vector3.zero
 	local found = {}; local stack = {{Workspace, 0}}
@@ -159,7 +317,10 @@ local function teleportToExit()
 	return true, label
 end
 
+-- ============================================================
 -- GUI
+-- ============================================================
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "PM606_Hub"
 gui.ResetOnSpawn = false
@@ -185,7 +346,7 @@ adornFolder.Parent = uiParent
 
 local PANEL_W = 340
 local PANEL_H = 460
-local PAGE_H = 560
+local PAGE_H = 620
 
 local function drag(frame, handle, onTap, onRelease, clampFn)
 	handle.InputBegan:Connect(function(input)
@@ -278,7 +439,7 @@ local buildOk, buildErr = pcall(function()
 	local ver = Instance.new("TextLabel")
 	ver.Position = UDim2.fromOffset(108, 14); ver.Size = UDim2.fromOffset(50, 16)
 	ver.BackgroundTransparency = 1; ver.Font = Enum.Font.Gotham; ver.TextSize = 10
-	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.10.2"; ver.Parent = headerBar
+	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.10.4"; ver.Parent = headerBar
 
 	local close = Instance.new("TextButton")
 	close.AnchorPoint = Vector2.new(1, 0.5); close.Position = UDim2.new(1, -10, 0.5, 0)
@@ -473,11 +634,13 @@ local buildOk, buildErr = pcall(function()
 	local tracerRow, paintTracer, tracerLabel = switchRow(R.pages[2], "Tracers", 72)
 	local xrayRow, paintXray = switchRow(R.pages[2], "Fake Wall X-Ray", 106)
 	local povRow, paintPov = switchRow(R.pages[2], "Third Person POV", 140)
+	local hitboxRow, paintHitbox = switchRow(R.pages[2], "Hitbox Viewer", 174)
 	R.espLabel = espLabel; R.fbLabel = fbLabel; R.tracerLabel = tracerLabel
 	R.xrayRow = xrayRow; R.paintXray = paintXray; R.povRow = povRow; R.paintPov = paintPov
+	R.hitboxRow = hitboxRow; R.paintHitbox = paintHitbox
 
 	local filterLabel = Instance.new("TextLabel")
-	filterLabel.Position = UDim2.fromOffset(18, 174); filterLabel.Size = UDim2.new(1, -36, 0, 12)
+	filterLabel.Position = UDim2.fromOffset(18, 208); filterLabel.Size = UDim2.new(1, -36, 0, 12)
 	filterLabel.BackgroundTransparency = 1; filterLabel.Font = Enum.Font.GothamBold
 	filterLabel.TextSize = 9; filterLabel.TextXAlignment = Enum.TextXAlignment.Left
 	filterLabel.TextColor3 = TEXT_MUTED; filterLabel.Text = "FILTERS"; filterLabel.Parent = R.pages[2]
@@ -497,7 +660,7 @@ local buildOk, buildErr = pcall(function()
 
 	local CAT_ORDER = {"exit","door","wall","button","keypad","lever","code","prompt","smiler"}
 	for i, key in ipairs(CAT_ORDER) do
-		local row, paint = switchRow(R.pages[2], CATS[key][2], 190 + (i - 1) * 34, CATS[key][1])
+		local row, paint = switchRow(R.pages[2], CATS[key][2], 224 + (i - 1) * 34, CATS[key][1])
 		R.filterRow[key] = row; R.filterPaint[key] = paint; paint(true)
 	end
 
@@ -508,16 +671,23 @@ local buildOk, buildErr = pcall(function()
 	local hasteRow, paintHaste = switchRow(R.pages[3], "Auto Haste (Smiler near)", 124)
 	local healRow, paintHeal = switchRow(R.pages[3], "Auto Heal", 158)
 	sliderRow(R.pages[3], "Heal at HP", 194, 1, 100, 50, function(v) SETTINGS.healThreshold = v end, " hp")
+	local swordRow, paintSword = switchRow(R.pages[3], "Smart Auto-Sword", 244)
+	sliderRow(R.pages[3], "Auto Detect Pad", 278, 1, 12, 5, function(v) AUTO_SWORD.pad = v end, " st")
+	sliderRow(R.pages[3], "Swing Delay", 326, 50, 500, 120, function(v) AUTO_SWORD.minDelay = v / 1000 end, " ms")
+	local reachRow, paintReach = switchRow(R.pages[3], "Manual Sword Reach", 376)
+	sliderRow(R.pages[3], "Extra Blade Length", 410, 0, 40, 12, function(v) SWORD_REACH.extraStuds = v end, " st")
 	R.fleeRow = fleeRow; R.paintFlee = paintFlee
 	R.interactRow = interactRow; R.paintInteract = paintInteract
 	R.hasteRow = hasteRow; R.paintHaste = paintHaste
 	R.healRow = healRow; R.paintHeal = paintHeal
+	R.swordRow = swordRow; R.paintSword = paintSword
+	R.reachRow = reachRow; R.paintReach = paintReach
 
 	local hintAuto = Instance.new("TextLabel")
-	hintAuto.Position = UDim2.fromOffset(18, 248); hintAuto.Size = UDim2.new(1, -36, 0, 60)
+	hintAuto.Position = UDim2.fromOffset(18, 464); hintAuto.Size = UDim2.new(1, -36, 0, 80)
 	hintAuto.BackgroundTransparency = 1; hintAuto.Font = Enum.Font.Gotham; hintAuto.TextSize = 10
 	hintAuto.TextWrapped = true; hintAuto.TextYAlignment = Enum.TextYAlignment.Top; hintAuto.TextColor3 = TEXT_MUTED
-	hintAuto.Text = "Auto-Interact skips keypads, code digits, and exits. Auto Haste/Heal use Tools in your Backpack or nearby vending prompts."
+	hintAuto.Text = "Auto Detect Pad = how close the boss needs to be for Auto-Sword to swing. Manual Sword Reach actually stretches your blade physically — restores when turned off."
 	hintAuto.Parent = R.pages[3]
 
 	-- TOOLS
@@ -649,7 +819,10 @@ local function resizeUI()
 	clampPanel(); clampFabPos()
 end
 
--- ESP
+-- ============================================================
+-- ESP (unchanged from v0.10.3)
+-- ============================================================
+
 local CATS = R.CATS or {}
 local VISIBLE = {}
 for k in pairs(CATS) do VISIBLE[k] = true end
@@ -1041,7 +1214,7 @@ for key, row in pairs(R.filterRow or {}) do
 	row.Activated:Connect(function() toggleCategory(key) end)
 end
 
--- Tracers
+-- Tracers (unchanged)
 local TRACERS = {on = false, lines = {}, running = false}
 local HAS_DRAWING = false
 do
@@ -1116,7 +1289,7 @@ local function setTracers(on)
 	end
 end
 
--- Feature systems
+-- Feature systems: smilers, auto-flee, auto-interact, X-ray, POV, vending
 local SMILER_TRACK = {parts = {}}
 local function scanSmilers()
 	local found = {}; local ok, desc = pcall(function() return Workspace:GetDescendants() end)
@@ -1163,7 +1336,6 @@ task.spawn(function()
 	end
 end)
 
--- Auto-Flee
 local FLEE = {active = false, savedSpeed = nil, char = nil}
 task.spawn(function()
 	while true do
@@ -1190,7 +1362,6 @@ task.spawn(function()
 	end
 end)
 
--- Auto-Interact
 local AUTO_INTERACT = {cooldowns = {}}
 local function autoInteractLoop()
 	local root = getRoot(); if not root then return end
@@ -1353,7 +1524,7 @@ task.spawn(function()
 	end
 end)
 
--- Auto Vending Items
+-- Auto Vending
 local HASTE_ITEM_RULES = {"haste","speed","sprint","energy","boost","cola","soda","drink","coffee","espresso"}
 local HEAL_ITEM_RULES = {"heal","health","med","medkit","bandage","soda","drink","potion","regen","healthkit","firstaid","apple"}
 local ITEM_AUTO = {last = {haste = 0, heal = 0}, cooldown = 2.5}
@@ -1451,6 +1622,328 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- ============================================================
+-- HITBOX VIEWER
+-- ============================================================
+
+local HITBOX_LEGEND = {
+	boss = {Color3.fromRGB(255, 60, 60), "BOSS"},
+	smiler = {Color3.fromRGB(255, 100, 200), "SMILER"},
+	player = {Color3.fromRGB(60, 255, 120), "PLAYER"},
+	npc = {Color3.fromRGB(255, 220, 60), "NPC"},
+	custom = {Color3.fromRGB(60, 220, 255), "HITBOX"},
+	sword = {Color3.fromRGB(255, 255, 255), "SWORD"},
+}
+
+local function hitboxCategoryForModel(model)
+	if model == LP.Character then return "player" end
+	local n = model.Name:lower()
+	if n:find("smiler") or n:find("frowner") or n:find("entity") then return "smiler" end
+	if n:find("smiling") or n:find("winner") or n:find("lord") or n:find("boss") then return "boss" end
+	if model:FindFirstChildOfClass("Humanoid") then return "npc" end
+	return nil
+end
+
+local function removeHitbox(part)
+	local data = HITBOX.tagged[part]
+	if not data then return end
+	pcall(function() if data.box then data.box:Destroy() end end)
+	HITBOX.tagged[part] = nil
+end
+
+local function clearHitboxes()
+	for part in pairs(HITBOX.tagged) do removeHitbox(part) end
+	HITBOX.tagged = {}
+end
+
+local function addHitboxBox(part, category)
+	if HITBOX.tagged[part] then return end
+	local info = HITBOX_LEGEND[category]
+	if not info then return end
+	local box
+	local ok = pcall(function()
+		box = Instance.new("BoxHandleAdornment")
+		box.Name = "PM606_Hitbox_" .. category
+		box.Adornee = part
+		box.AlwaysOnTop = true
+		box.Color3 = info[1]
+		box.Transparency = 0.75
+		box.Size = part.Size + Vector3.new(0.15, 0.15, 0.15)
+		box.SizeRelativeToAdornee = false
+		box.ZIndex = 10
+		box.Parent = adornFolder
+	end)
+	if not ok or not box then
+		pcall(function()
+			box = Instance.new("SelectionBox")
+			box.Name = "PM606_Hitbox_" .. category
+			box.Adornee = part
+			box.LineThickness = 0.08
+			box.Color3 = info[1]
+			box.SurfaceColor3 = info[1]
+			box.SurfaceTransparency = 0.8
+			box.Parent = adornFolder
+		end)
+	end
+	if box then
+		HITBOX.tagged[part] = {box = box, cat = category}
+	end
+end
+
+local function hitboxScan()
+	if not HITBOX.on then return end
+	local seen = {}
+	local ok, desc = pcall(function() return Workspace:GetDescendants() end)
+	if not ok or not desc then return end
+	local root = getRoot()
+	local rootPos = root and root.Position or nil
+
+	for _, obj in ipairs(desc) do
+		if obj:IsA("Model") then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local cat = hitboxCategoryForModel(obj)
+				if cat then
+					for _, p in ipairs(obj:GetDescendants()) do
+						if p:IsA("BasePart") then
+							local n = p.Name:lower()
+							local isBody = n == "humanoidrootpart" or n == "head" or n == "torso"
+								or n == "upper torso" or n == "lower torso" or n:find("arm") or n:find("leg")
+							if isBody then
+								if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
+									addHitboxBox(p, cat)
+									seen[p] = true
+								end
+							elseif (p.Transparency > 0.9 or p.CanCollide == false) and p.Size.Magnitude > 1 then
+								local pn = p.Name:lower()
+								if pn:find("hitbox") or pn:find("hurtbox") or pn:find("hit") or pn:find("box") then
+									if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
+										addHitboxBox(p, "custom")
+										seen[p] = true
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for _, obj in ipairs(desc) do
+		if obj:IsA("BasePart") then
+			local n = obj.Name:lower()
+			if n:find("hitbox") or n:find("hurtbox") then
+				if not rootPos or (obj.Position - rootPos).Magnitude <= 500 then
+					addHitboxBox(obj, "custom")
+					seen[obj] = true
+				end
+			end
+		end
+	end
+
+	local sword = getSwordCached()
+	if sword then
+		local blade = getSwordBlade(sword)
+		if blade then
+			addHitboxBox(blade, "sword")
+			seen[blade] = true
+		end
+	end
+
+	local dead = {}
+	for part in pairs(HITBOX.tagged) do
+		if not part.Parent or not seen[part] or (rootPos and (part.Position - rootPos).Magnitude > 600) then
+			table.insert(dead, part)
+		end
+	end
+	for _, part in ipairs(dead) do removeHitbox(part) end
+end
+
+local function setHitboxViewer(on)
+	HITBOX.on = on
+	if R.paintHitbox then R.paintHitbox(on) end
+	if on then
+		if not HITBOX.running then
+			HITBOX.running = true
+			task.spawn(function()
+				while HITBOX.on do
+					pcall(hitboxScan)
+					task.wait(0.8)
+				end
+				clearHitboxes()
+				HITBOX.running = false
+			end)
+		end
+		task.spawn(hitboxScan)
+		say("hitbox viewer on", Color3.fromRGB(100, 220, 255))
+	else
+		clearHitboxes()
+		say("hitbox viewer off")
+	end
+end
+
+-- ============================================================
+-- MANUAL SWORD REACH (new)
+-- ============================================================
+
+local function findLongestAxis(size)
+	local len, axis = size.X, 1
+	if size.Y > len then len, axis = size.Y, 2 end
+	if size.Z > len then len, axis = size.Z, 3 end
+	return axis, len
+end
+
+local function addStudsAlongLongestAxis(size, studs)
+	local axis = findLongestAxis(size)
+	if axis == 1 then return Vector3.new(size.X + studs, size.Y, size.Z)
+	elseif axis == 2 then return Vector3.new(size.X, size.Y + studs, size.Z)
+	else return Vector3.new(size.X, size.Y, size.Z + studs) end
+end
+
+local function applyReachToSword(sword)
+	if not sword then return end
+	local hitPart = findSwordHitPart(sword)
+	if not hitPart then return end
+	if not SWORD_REACH.saved[hitPart] then
+		SWORD_REACH.saved[hitPart] = {originalSize = hitPart.Size}
+	end
+	local orig = SWORD_REACH.saved[hitPart].originalSize
+	local newSize = addStudsAlongLongestAxis(orig, SWORD_REACH.extraStuds)
+	if hitPart.Size ~= newSize then
+		pcall(function() hitPart.Size = newSize end)
+	end
+end
+
+local function applyReachToAllSwords()
+	local char = LP.Character
+	local bp = LP:FindFirstChild("Backpack")
+	for _, cont in ipairs({char, bp}) do
+		if cont then
+			for _, obj in ipairs(cont:GetChildren()) do
+				if obj:IsA("Tool") and obj.Name:lower():find("sword") then
+					applyReachToSword(obj)
+				end
+			end
+		end
+	end
+end
+
+local function restoreReachAll()
+	for part, data in pairs(SWORD_REACH.saved) do
+		if part and part.Parent then
+			pcall(function() part.Size = data.originalSize end)
+		end
+	end
+	SWORD_REACH.saved = {}
+end
+
+local function cleanupReachSaved()
+	for part in pairs(SWORD_REACH.saved) do
+		if not part or not part.Parent then
+			SWORD_REACH.saved[part] = nil
+		end
+	end
+end
+
+local function swordReachLoop()
+	while SWORD_REACH.enabled do
+		pcall(applyReachToAllSwords)
+		pcall(cleanupReachSaved)
+		task.wait(0.25)
+	end
+end
+
+local function setSwordReach(on)
+	SWORD_REACH.enabled = on
+	if R.paintReach then R.paintReach(on) end
+	if on then
+		if not SWORD_REACH.running then
+			SWORD_REACH.running = true
+			task.spawn(function()
+				pcall(swordReachLoop)
+				SWORD_REACH.running = false
+			end)
+		end
+		pcall(applyReachToAllSwords)
+		say("manual sword reach on (+" .. SWORD_REACH.extraStuds .. " st)", Color3.fromRGB(255, 210, 60))
+	else
+		restoreReachAll()
+		say("manual sword reach off")
+	end
+end
+
+-- ============================================================
+-- SMART AUTO-SWORD
+-- ============================================================
+
+local function autoSwordStep()
+	local char = LP.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 or not root then return end
+
+	local boss = getBossCached()
+	if not boss then return end
+
+	local sword = getSwordCached()
+	if not sword then return end
+
+	if sword.Parent ~= char then
+		pcall(function()
+			if hum:FindFirstChildOfClass("Tool") then hum:UnequipTools() end
+			hum:EquipTool(sword)
+		end)
+		task.wait(0.1)
+	end
+
+	if sword.Parent ~= char then return end
+
+	local blade = getSwordBlade(sword)
+	local bossCenter, bossSize = getBossBoundsCached(boss)
+	if not bossCenter or not bossSize then return end
+
+	local pad = AUTO_SWORD.pad
+	local bladeHalf = bladeHalfLength(blade)
+	local inRange = isInsideBounds(root.Position, bossCenter, bossSize, pad)
+	if not inRange and blade then
+		inRange = isInsideBounds(blade.Position, bossCenter, bossSize, pad + bladeHalf)
+	end
+
+	if inRange then
+		local now = os.clock()
+		if now - AUTO_SWORD.lastSwing >= AUTO_SWORD.minDelay and sword.Enabled then
+			pcall(function() sword:Activate() end)
+			AUTO_SWORD.lastSwing = now
+		end
+	end
+end
+
+local function autoSwordLoop()
+	while AUTO_SWORD.enabled do
+		pcall(autoSwordStep)
+		task.wait(0.05)
+	end
+end
+
+local function setAutoSword(on)
+	AUTO_SWORD.enabled = on
+	if R.paintSword then R.paintSword(on) end
+	if on then
+		if not AUTO_SWORD.running then
+			AUTO_SWORD.running = true
+			task.spawn(function()
+				pcall(autoSwordLoop)
+				AUTO_SWORD.running = false
+			end)
+		end
+		say("smart auto-sword on", Color3.fromRGB(255, 210, 60))
+	else
+		say("smart auto-sword off")
+	end
+end
 
 -- Fullbright
 local FB = {on = false, old = {}}
@@ -1639,6 +2132,10 @@ if R.povRow then
 	R.povRow.Activated:Connect(function() setThirdPerson(not SETTINGS.thirdPerson) end)
 end
 
+if R.hitboxRow then
+	R.hitboxRow.Activated:Connect(function() setHitboxViewer(not HITBOX.on) end)
+end
+
 if R.fleeRow then
 	R.fleeRow.Activated:Connect(function()
 		SETTINGS.autoFlee = not SETTINGS.autoFlee
@@ -1670,6 +2167,18 @@ if R.healRow then
 		SETTINGS.autoHeal = not SETTINGS.autoHeal
 		if R.paintHeal then R.paintHeal(SETTINGS.autoHeal) end
 		say(SETTINGS.autoHeal and "auto-heal on" or "auto-heal off", SETTINGS.autoHeal and Color3.fromRGB(120, 255, 160) or nil)
+	end)
+end
+
+if R.swordRow then
+	R.swordRow.Activated:Connect(function()
+		setAutoSword(not AUTO_SWORD.enabled)
+	end)
+end
+
+if R.reachRow then
+	R.reachRow.Activated:Connect(function()
+		setSwordReach(not SWORD_REACH.enabled)
 	end)
 end
 
@@ -1737,5 +2246,5 @@ end)
 resizeUI()
 setPanelOpen(true)
 
-print("[PM 6:06 Hub] v0.10.2 loaded | Parent: " .. parentName)
+print("[PM 6:06 Hub] v0.10.4 loaded | Parent: " .. parentName)
 say("loaded (" .. parentName .. ")", ACCENT)
