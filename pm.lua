@@ -1,4 +1,4 @@
--- PM 6:06 Mobile Hub v0.13.0
+-- PM 6:06 Mobile Hub v0.13.1
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
@@ -12,6 +12,14 @@ if not okCG then CoreGui = nil; warn("[PM606] CoreGui not accessible") end
 local LP = Players.LocalPlayer
 local PlayerGui = LP:WaitForChild("PlayerGui")
 local busy = false
+
+local R = {tabs = {}, pages = {}, CATS = {}, filterRow = {}, filterPaint = {}, buttons = {}, levelsList = nil}
+
+local function say(text, color)
+	if R.status then R.status.Text = text; R.status.TextColor3 = color or Color3.fromRGB(130, 138, 158) end
+	if R.statusDot then R.statusDot.BackgroundColor3 = color or Color3.fromRGB(64, 214, 138) end
+	print("[Hub] " .. text)
+end
 
 local function getExecutorName()
 	if identifyexecutor then
@@ -46,7 +54,6 @@ local SETTINGS = {
 }
 
 local SMILER_NEAR_RANGE = 60
-
 local AUTO_SWORD = { enabled = false, running = false, lastSwing = 0, minDelay = 0.12, pad = 5 }
 local SWORD_REACH = { enabled = false, extraStuds = 20, saved = {}, running = false }
 local HITBOX = { on = false, tagged = {}, running = false }
@@ -148,59 +155,132 @@ local function scoreName(name)
 end
 
 -- ============================================================
--- LEVEL TELEPORTER HELPERS
+-- LEVEL TELEPORTER / BROWSER HELPERS (v0.13.1)
 -- ============================================================
 
+local function dumpTable(t, depth, maxItems)
+	depth = depth or 1
+	maxItems = maxItems or 25
+	if type(t) ~= "table" then return tostring(t) end
+	local out = {}
+	local count = 0
+	for k, v in pairs(t) do
+		count += 1
+		if count > maxItems then
+			out[#out + 1] = "..."
+			break
+		end
+		if type(v) == "table" and depth < 2 then
+			out[#out + 1] = tostring(k) .. "={" .. dumpTable(v, depth + 1, 10) .. "}"
+		else
+			out[#out + 1] = tostring(k) .. "=" .. tostring(v)
+		end
+	end
+	return table.concat(out, ", ")
+end
+
 local function detectCurrentSublevel()
+	local mc = Workspace:FindFirstChild("MapContainer")
+	if mc then
+		if mc:IsA("Model") then
+			local primary = mc.PrimaryPart or mc:FindFirstChildWhichIsA("BasePart", true)
+			if primary then
+				local name = primary.Name
+				local parentName = primary.Parent and primary.Parent.Name or ""
+				if parentName ~= "" then return parentName end
+				if name ~= "" then return name end
+			end
+		end
+		for _, c in ipairs(mc:GetChildren()) do
+			if c:IsA("Model") or c:IsA("Folder") then return c.Name end
+		end
+		for _, attr in ipairs({"Sublevel","Level","SubLevel","Name","Current","Index"}) do
+			local v = mc:GetAttribute(attr)
+			if v ~= nil then return tostring(v) end
+		end
+	end
+
+	local pGui = LP:FindFirstChild("PlayerGui")
+	if pGui then
+		local stats = pGui:FindFirstChild("StatsGui")
+		if stats then
+			for _, d in ipairs(stats:GetDescendants()) do
+				if d:IsA("TextLabel") and d.Text and d.Text:match("%d") then
+					local n = d.Text:match("(%d+%s*[A-Za-z]?)")
+					if n and (#n <= 6) then return n end
+				end
+			end
+		end
+	end
+
 	for _, attr in ipairs({"Sublevel","Level","SubLevel","CurrentLevel","CurrentSublevel","CurLevel","CurSublevel"}) do
 		local v = LP:GetAttribute(attr)
 		if v ~= nil then return tostring(v) end
 	end
-	local gameFolder = Workspace:FindFirstChild("Game")
-	if gameFolder then
-		local map = gameFolder:FindFirstChild("Map")
-		if map then
-			for _, attr in ipairs({"Sublevel","Level","SubLevel","Name","Current","Index"}) do
-				local v = map:GetAttribute(attr)
-				if v ~= nil then return tostring(v) end
-			end
-			for _, cname in ipairs({"Sublevel","Level","SubLevel","Current","Index"}) do
-				local v = map:FindFirstChild(cname)
-				if v and v:IsA("ValueBase") then return tostring(v.Value) end
-			end
-			local m = map.Name:match("(%d+%s*[A-Za-z]?)")
-			if m then return (m:gsub("%s+", "")) end
-		end
-	end
+
 	local rs = game:GetService("ReplicatedStorage")
-	for _, d in ipairs(rs:GetDescendants()) do
-		if d:IsA("ValueBase") then
-			local n = d.Name:lower()
-			if (n:find("current") or n:find("active")) and (n:find("level") or n:find("sub")) then
-				return tostring(d.Value)
+	local svc = rs:FindFirstChild("Services")
+	if svc then
+		for _, obj in ipairs(svc:GetDescendants()) do
+			if obj:IsA("ValueBase") then
+				local n = obj.Name:lower()
+				if (n:find("current") or n:find("active")) and (n:find("level") or n:find("sub") or n:find("map")) then
+					return tostring(obj.Value)
+				end
 			end
 		end
 	end
 	return "?"
 end
 
-local LEVEL_REMOTE_KEYS = {"loadlevel","loadsub","teleport","sublevel","warp","goto","resurrection","revive","checkpoint","jump","setlevel","changemap","newmap","level"}
+local function getMapServiceEvents()
+	local rs = game:GetService("ReplicatedStorage")
+	local services = rs:FindFirstChild("Services")
+	local mapSvc = services and services:FindFirstChild("MapService")
+	local events = mapSvc and mapSvc:FindFirstChild("Events")
+	return events
+end
 
 local function findLevelRemotes()
 	local list = {}
-	local ok, desc = pcall(function() return game:GetDescendants() end)
-	if not ok or not desc then return list end
-	local seen = 0
-	for _, obj in ipairs(desc) do
-		seen += 1
-		if seen > 200000 then break end
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local n = obj.Name:lower()
-			for _, k in ipairs(LEVEL_REMOTE_KEYS) do
-				if n:find(k) then table.insert(list, obj); break end
+	local seen = {}
+	local function add(obj)
+		if obj and not seen[obj] then
+			seen[obj] = true
+			table.insert(list, obj)
+		end
+	end
+
+	local mse = getMapServiceEvents()
+	if mse then
+		for _, c in ipairs(mse:GetChildren()) do
+			if c:IsA("RemoteEvent") or c:IsA("RemoteFunction") then add(c) end
+		end
+	end
+
+	local rs = game:GetService("ReplicatedStorage")
+	local admin = rs:FindFirstChild("AdminEvents")
+	if admin then
+		for _, c in ipairs(admin:GetChildren()) do
+			if c:IsA("RemoteEvent") or c:IsA("RemoteFunction") then add(c) end
+		end
+	end
+
+	local trig = rs:FindFirstChild("TriggerTeleportUI")
+	if trig and (trig:IsA("RemoteEvent") or trig:IsA("RemoteFunction")) then add(trig) end
+
+	local services = rs:FindFirstChild("Services")
+	local serverSvc = services and services:FindFirstChild("ServerService")
+	local se = serverSvc and serverSvc:FindFirstChild("Events")
+	if se then
+		for _, c in ipairs(se:GetChildren()) do
+			if c:IsA("RemoteEvent") or c:IsA("RemoteFunction") then
+				local n = c.Name:lower()
+				if n:find("teleport") or n:find("map") or n:find("level") then add(c) end
 			end
 		end
 	end
+
 	return list
 end
 
@@ -210,30 +290,24 @@ local function argsToString(args)
 	return table.concat(s, ",")
 end
 
-local function fireLevelRemote(rem, levelStr)
-	local num = tonumber(levelStr)
-	local argsList = {}
-	if num then
-		table.insert(argsList, {num})
-		table.insert(argsList, {num, true})
-		table.insert(argsList, {num, false})
-	end
-	table.insert(argsList, {levelStr})
-	table.insert(argsList, {levelStr, true})
-	table.insert(argsList, {tostring(num or levelStr) .. "_1"})
-
-	for _, args in ipairs(argsList) do
-		if rem:IsA("RemoteEvent") then
-			local ok, err = pcall(function() rem:FireServer(unpack(args)) end)
-			print(string.format("[LEVEL] FireServer %s args=(%s) ok=%s err=%s",
-				rem:GetFullName(), argsToString(args), tostring(ok), tostring(err)))
-			if ok then return true end
-		else
-			local ok, res = pcall(function() return rem:InvokeServer(unpack(args)) end)
-			print(string.format("[LEVEL] InvokeServer %s args=(%s) => %s ok=%s",
-				rem:GetFullName(), argsToString(args), tostring(res), tostring(ok)))
-			if ok then return true end
+local function callRemote(rem, method, args)
+	if not rem or not rem.Parent then return false end
+	if rem:IsA("RemoteEvent") then
+		local ok, err = pcall(function()
+			if method == "FireServer" then rem:FireServer(unpack(args))
+			else rem:FireAllClients(unpack(args)) end
+		end)
+		print(string.format("[LEVEL] %s %s args=(%s) ok=%s err=%s",
+			method, rem:GetFullName(), argsToString(args), tostring(ok), tostring(err)))
+		return ok
+	elseif rem:IsA("RemoteFunction") then
+		local ok, res = pcall(function() return rem:InvokeServer(unpack(args)) end)
+		print(string.format("[LEVEL] InvokeServer %s args=(%s) => %s ok=%s",
+			rem:GetFullName(), argsToString(args), tostring(res), tostring(ok)))
+		if ok and type(res) == "table" then
+			print("[LEVEL]   returned table: " .. dumpTable(res))
 		end
+		return ok
 	end
 	return false
 end
@@ -269,6 +343,7 @@ local function tryTeleportToLevel(levelStr)
 	levelStr = tostring(levelStr or ""):gsub("%s+", "")
 	if levelStr == "" then say("empty level"); return end
 	say("teleporting to " .. levelStr .. "...")
+	print("[LEVEL] tryTeleportToLevel: " .. levelStr)
 
 	local preloaded = findPreloadedLevelMap(levelStr)
 	if preloaded then
@@ -281,21 +356,71 @@ local function tryTeleportToLevel(levelStr)
 		end
 	end
 
-	local remotes = findLevelRemotes()
-	if #remotes > 0 then
-		print("[LEVEL] Found " .. #remotes .. " candidate remotes:")
-		for _, r in ipairs(remotes) do
-			print("[LEVEL]   " .. r:GetFullName() .. " [" .. r.ClassName .. "]")
+	local num = tonumber(levelStr)
+	local mse = getMapServiceEvents()
+	if mse then
+		local selectCk = mse:FindFirstChild("SelectCheckpoint")
+		if selectCk and selectCk:IsA("RemoteFunction") then
+			local tries = {{levelStr}}
+			if num then table.insert(tries, {num}) end
+			table.insert(tries, {"Sublevel " .. levelStr})
+			table.insert(tries, {levelStr, true})
+			for _, args in ipairs(tries) do
+				if callRemote(selectCk, "Invoke", args) then
+					say("SelectCheckpoint sent (" .. argsToString(args) .. ")", ACCENT)
+					break
+				end
+			end
 		end
-		for _, r in ipairs(remotes) do
-			fireLevelRemote(r, levelStr)
+
+		local setGem = mse:FindFirstChild("SetResurrectionGem")
+		if setGem and setGem:IsA("RemoteFunction") then
+			local tries = {{levelStr}}
+			if num then table.insert(tries, {num}) end
+			table.insert(tries, {"Sublevel " .. levelStr})
+			for _, args in ipairs(tries) do
+				callRemote(setGem, "Invoke", args)
+			end
 		end
-		say("fired " .. #remotes .. " remotes — check console", ACCENT)
-		return
+
+		for _, c in ipairs(mse:GetChildren()) do
+			if c:IsA("RemoteEvent") then
+				local n = c.Name:lower()
+				if n:find("teleport") or n:find("load") or n:find("map") or n:find("enter") or n:find("change") then
+					local tries = {{levelStr}}
+					if num then table.insert(tries, {num}) end
+					for _, args in ipairs(tries) do
+						callRemote(c, "FireServer", args)
+					end
+				end
+			end
+		end
 	end
 
-	say("no preloaded map / remote found", Color3.fromRGB(232, 100, 100))
-	print("[LEVEL] Tried preloaded model and remotes for level " .. levelStr .. " — nothing matched.")
+	local services = game:GetService("ReplicatedStorage"):FindFirstChild("Services")
+	local serverSvc = services and services:FindFirstChild("ServerService")
+	local se = serverSvc and serverSvc:FindFirstChild("Events")
+	if se then
+		local req = se:FindFirstChild("RequestTeleport")
+		local leg = se:FindFirstChild("LegacyTeleport")
+		for _, rem in ipairs({req, leg}) do
+			if rem and rem:IsA("RemoteEvent") then
+				local tries = {{levelStr}}
+				if num then table.insert(tries, {num}) end
+				for _, args in ipairs(tries) do
+					callRemote(rem, "FireServer", args)
+				end
+			end
+		end
+	end
+
+	local trig = game:GetService("ReplicatedStorage"):FindFirstChild("TriggerTeleportUI")
+	if trig and trig:IsA("RemoteEvent") then
+		pcall(function() trig:FireServer() end)
+		print("[LEVEL] Fired TriggerTeleportUI")
+	end
+
+	say("tried level " .. levelStr .. " — check console", ACCENT)
 end
 
 local LEVEL_HOOKED = {}
@@ -316,7 +441,7 @@ local function hookAllLevelRemotes()
 				local orig = rem.InvokeServer
 				rem.InvokeServer = function(self, ...)
 					local r = orig(self, ...)
-					print("[LEVEL-HOOK] InvokeServer", rem:GetFullName(), ..., "=>", r)
+					print("[LEVEL-HOOK] InvokeServer", rem:GetFullName(), ..., "=>", tostring(r))
 					return r
 				end
 			end
@@ -352,7 +477,7 @@ local function hookResurrectionGem()
 									local orig = d.InvokeServer
 									d.InvokeServer = function(self, ...)
 										local r = orig(self, ...)
-										print("[GEM-HOOK] InvokeServer", d:GetFullName(), ..., "=>", r)
+										print("[GEM-HOOK] InvokeServer", d:GetFullName(), ..., "=>", tostring(r))
 										return r
 									end
 									print("[LEVEL]   Hooked RemoteFunction: " .. d:GetFullName())
@@ -381,57 +506,69 @@ local function hookResurrectionGem()
 end
 
 local function scanLevelRemotes()
-	print("[LEVEL] ================ SCAN ================")
+	print("[LEVEL] ================ SCAN (v0.13.1) ================")
 	print("[LEVEL] Current sublevel: " .. detectCurrentSublevel())
 
-	local remotes = findLevelRemotes()
-	print("[LEVEL] Found " .. #remotes .. " candidate remotes:")
-	for _, r in ipairs(remotes) do
-		print("[LEVEL]   " .. r:GetFullName() .. " [" .. r.ClassName .. "]")
+	local mc = Workspace:FindFirstChild("MapContainer")
+	if mc then
+		print("[LEVEL] MapContainer children:")
+		for _, c in ipairs(mc:GetChildren()) do
+			print("[LEVEL]   " .. c.Name .. " [" .. c.ClassName .. "]")
+		end
+	else
+		print("[LEVEL] No Workspace.MapContainer found")
+	end
+
+	local rs = game:GetService("ReplicatedStorage")
+	local services = rs:FindFirstChild("Services")
+	for _, svcName in ipairs({"MapService", "ServerService"}) do
+		local svc = services and services:FindFirstChild(svcName)
+		local events = svc and svc:FindFirstChild("Events")
+		if events then
+			print("[LEVEL] " .. svcName .. ".Events:")
+			for _, c in ipairs(events:GetChildren()) do
+				print("[LEVEL]   " .. c.Name .. " [" .. c.ClassName .. "]")
+			end
+		end
+	end
+
+	local admin = rs:FindFirstChild("AdminEvents")
+	if admin then
+		print("[LEVEL] AdminEvents:")
+		for _, c in ipairs(admin:GetChildren()) do
+			print("[LEVEL]   " .. c.Name .. " [" .. c.ClassName .. "]")
+		end
+	end
+
+	local mse = getMapServiceEvents()
+	if mse then
+		local getCk = mse:FindFirstChild("GetCheckpoints")
+		if getCk and getCk:IsA("RemoteFunction") then
+			print("[LEVEL] Probing GetCheckpoints() ...")
+			local ok, res = pcall(function() return getCk:InvokeServer() end)
+			print("[LEVEL]   GetCheckpoints() ok=" .. tostring(ok) .. " res=" .. (ok and dumpTable(res) or tostring(res)))
+			if ok and type(res) == "table" then
+				R.levelsList = res
+			end
+		end
+	end
+
+	if admin then
+		local getLv = admin:FindFirstChild("GetLevels")
+		if getLv and getLv:IsA("RemoteFunction") then
+			print("[LEVEL] Probing GetLevels() ...")
+			local ok, res = pcall(function() return getLv:InvokeServer() end)
+			print("[LEVEL]   GetLevels() ok=" .. tostring(ok) .. " res=" .. (ok and dumpTable(res) or tostring(res)))
+			if ok and type(res) == "table" then
+				R.levelsList = res
+			end
+		end
 	end
 
 	hookAllLevelRemotes()
 	hookResurrectionGem()
 
-	print("[LEVEL] Scanning for discovery/progress values...")
-	local ok, desc = pcall(function() return game:GetDescendants() end)
-	if ok and desc then
-		local seen = 0
-		for _, d in ipairs(desc) do
-			seen += 1
-			if seen > 200000 then break end
-			if d:IsA("ValueBase") then
-				local n = d.Name:lower()
-				if n:find("discover") or n:find("unlock") or n:find("visit")
-				   or n:find("complet") or n:find("progress") or n:find("level") or n:find("sublevel") then
-					print("[LEVEL]   " .. d:GetFullName() .. " [" .. d.ClassName .. "] = " .. tostring(d.Value))
-				end
-			end
-		end
-	end
-
-	for _, attr in ipairs({"Sublevel","Level","SubLevel","CurrentLevel","CurrentSublevel","Discovered","Progress","MaxLevel","HighestLevel"}) do
-		local v = LP:GetAttribute(attr)
-		if v ~= nil then print("[LEVEL] Player attr " .. attr .. " = " .. tostring(v)) end
-	end
-
-	local pGui = LP:FindFirstChild("PlayerGui")
-	if pGui then
-		local statsGui = pGui:FindFirstChild("StatsGui")
-		if statsGui then
-			print("[LEVEL] StatsGui contents:")
-			for _, d in ipairs(statsGui:GetDescendants()) do
-				if d:IsA("ValueBase") then
-					print("[LEVEL]   " .. d.ClassName .. " " .. d.Name .. " = " .. tostring(d.Value))
-				elseif d:IsA("TextLabel") then
-					print("[LEVEL]   text " .. d.Name .. " = " .. tostring(d.Text))
-				end
-			end
-		else
-			print("[LEVEL] StatsGui not found in PlayerGui")
-		end
-	end
-
+	if R.renderLevelGrid then pcall(R.renderLevelGrid) end
 	print("[LEVEL] ================ DONE ================")
 end
 
@@ -732,14 +869,6 @@ Instance.new("UICorner", fab).CornerRadius = UDim.new(1, 0)
 local fabScale = Instance.new("UIScale", fab)
 fabScale.Scale = 1
 
-local R = {tabs = {}, pages = {}, CATS = {}, filterRow = {}, filterPaint = {}, buttons = {}}
-
-local function say(text, color)
-	if R.status then R.status.Text = text; R.status.TextColor3 = color or TEXT_DIM end
-	if R.statusDot then R.statusDot.BackgroundColor3 = color or ACCENT end
-	print("[Hub] " .. text)
-end
-
 local headerBar
 local buildOk, buildErr = pcall(function()
 	headerBar = Instance.new("Frame")
@@ -767,7 +896,7 @@ local buildOk, buildErr = pcall(function()
 	local ver = Instance.new("TextLabel")
 	ver.Position = UDim2.fromOffset(108, 14); ver.Size = UDim2.fromOffset(50, 16)
 	ver.BackgroundTransparency = 1; ver.Font = Enum.Font.Gotham; ver.TextSize = 10
-	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.13.0"; ver.Parent = headerBar
+	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.13.1"; ver.Parent = headerBar
 
 	local close = Instance.new("TextButton")
 	close.AnchorPoint = Vector2.new(1, 0.5); close.Position = UDim2.new(1, -10, 0.5, 0)
@@ -814,17 +943,14 @@ local buildOk, buildErr = pcall(function()
 			if active then
 				page.Visible = true
 				if instant then
-					page.Position = UDim2.fromOffset(0, 0)
-					page.GroupTransparency = 0
+					page.Position = UDim2.fromOffset(0, 0); page.GroupTransparency = 0
 				else
-					page.Position = UDim2.fromOffset(0, 8)
-					page.GroupTransparency = 1
+					page.Position = UDim2.fromOffset(0, 8); page.GroupTransparency = 1
 					tween(page, {Position = UDim2.fromOffset(0, 0), GroupTransparency = 0}, 0.2)
 				end
 			else
 				if page.Visible then
-					if instant then
-						page.Visible = false
+					if instant then page.Visible = false
 					else
 						tween(page, {GroupTransparency = 1, Position = UDim2.fromOffset(0, -6)}, 0.12)
 						task.delay(0.12, function()
@@ -835,11 +961,8 @@ local buildOk, buildErr = pcall(function()
 			end
 		end
 		local newPillPos = UDim2.new((index - 1) / tabCount, 3, 0, 3)
-		if instant then
-			R.tabPill.Position = newPillPos
-		else
-			tween(R.tabPill, {Position = newPillPos}, 0.18)
-		end
+		if instant then R.tabPill.Position = newPillPos
+		else tween(R.tabPill, {Position = newPillPos}, 0.18) end
 		if R.content then R.content.CanvasPosition = Vector2.new(0, 0) end
 	end
 	R.selectTab = selectTab
@@ -855,11 +978,8 @@ local buildOk, buildErr = pcall(function()
 
 		local page = Instance.new("CanvasGroup")
 		page.Size = UDim2.new(1, 0, 0, PAGE_H)
-		page.BackgroundTransparency = 1
-		page.GroupTransparency = 0
-		page.Visible = false
-		page.Parent = content
-		R.pages[i] = page
+		page.BackgroundTransparency = 1; page.GroupTransparency = 0; page.Visible = false
+		page.Parent = content; R.pages[i] = page
 	end
 
 	local tpBtn = Instance.new("TextButton")
@@ -1062,7 +1182,7 @@ local buildOk, buildErr = pcall(function()
 	hintAuto.Text = "No WalkSpeed mods. Noclip disables collision on your character parts. Auto Haste uses vending items only when a smiler is near."
 	hintAuto.Parent = R.pages[3]
 
-	-- LEVEL (new, page 4)
+	-- LEVEL
 	local levelPage = R.pages[4]
 
 	local curLbl = Instance.new("TextLabel")
@@ -1153,10 +1273,10 @@ local buildOk, buildErr = pcall(function()
 	levelHint.TextWrapped = true
 	levelHint.TextYAlignment = Enum.TextYAlignment.Top
 	levelHint.TextColor3 = TEXT_MUTED
-	levelHint.Text = "Tap SCAN first — it hooks level remotes and the resurrection gem. Then use the gem once to see the exact call in console. GO works on any level, even undiscovered."
+	levelHint.Text = "Tap SCAN first — it probes MapService.GetCheckpoints / SelectCheckpoint / SetResurrectionGem and AdminEvents.GetLevels. Use the gem once after scanning to log exact args."
 	levelHint.Parent = levelPage
 
-	-- TOOLS (page 5 now)
+	-- TOOLS
 	local toolsPage = R.pages[5]
 
 	local codeBox = Instance.new("TextBox")
@@ -1223,7 +1343,6 @@ local buildOk, buildErr = pcall(function()
 	hint2.Text = "DEBUG DUMP prints tagged ESP entries. PUZZLE SCANNER searches nearby levers, models, ReplicatedStorage, remotes, clues, and scripts for the answer."
 	hint2.Parent = toolsPage
 
-	-- Footer
 	local divider = Instance.new("Frame")
 	divider.AnchorPoint = Vector2.new(0, 1); divider.Position = UDim2.new(0, 14, 1, -36)
 	divider.Size = UDim2.new(1, -28, 0, 1); divider.BackgroundColor3 = Color3.fromRGB(42, 46, 58)
@@ -1252,12 +1371,40 @@ local buildOk, buildErr = pcall(function()
 	R.reset = reset
 	table.insert(R.buttons, reset)
 
-	-- Level grid renderer
+	-- Level grid renderer (dynamic if R.levelsList was populated by SCAN)
 	local levelMode = "main"
 	local function renderGrid()
 		for _, c in ipairs(gridFrame:GetChildren()) do
 			if c:IsA("TextButton") then c:Destroy() end
 		end
+
+		if R.levelsList and type(R.levelsList) == "table" and next(R.levelsList) ~= nil then
+			modeBtn.Text = "MODE: FROM SERVER LIST"
+			local idx = 0
+			for k, v in pairs(R.levelsList) do
+				idx += 1
+				if idx > 80 then break end
+				local label = tostring(k)
+				local value = v
+				if type(v) == "table" then
+					label = tostring(v.Name or v.Id or v.Level or v.Sublevel or k)
+					value = v.Id or v.Level or v.Sublevel or v.Name or k
+				end
+				local row = math.floor((idx - 1) / 4)
+				local col = (idx - 1) % 4
+				local b = Instance.new("TextButton")
+				b.Position = UDim2.new(col / 4, 0, 0, row * 46)
+				b.Size = UDim2.new(1 / 4, -8, 0, 38)
+				b.BackgroundColor3 = BG_ROW; b.BorderSizePixel = 0
+				b.Font = Enum.Font.GothamBold; b.TextSize = 12; b.TextColor3 = TEXT_BRIGHT
+				b.Text = tostring(label); b.AutoButtonColor = false; b.Parent = gridFrame
+				Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+				local lvlVal = tostring(value)
+				b.Activated:Connect(function() tryTeleportToLevel(lvlVal) end)
+			end
+			return
+		end
+
 		if levelMode == "main" then
 			modeBtn.Text = "MODE: MAIN  (tap to switch)"
 			for i = 1, 40 do
@@ -1266,14 +1413,9 @@ local buildOk, buildErr = pcall(function()
 				local b = Instance.new("TextButton")
 				b.Position = UDim2.new(col / 4, 0, 0, row * 46)
 				b.Size = UDim2.new(1 / 4, -8, 0, 38)
-				b.BackgroundColor3 = BG_ROW
-				b.BorderSizePixel = 0
-				b.Font = Enum.Font.GothamBold
-				b.TextSize = 13
-				b.TextColor3 = TEXT_BRIGHT
-				b.Text = tostring(i)
-				b.AutoButtonColor = false
-				b.Parent = gridFrame
+				b.BackgroundColor3 = BG_ROW; b.BorderSizePixel = 0
+				b.Font = Enum.Font.GothamBold; b.TextSize = 13; b.TextColor3 = TEXT_BRIGHT
+				b.Text = tostring(i); b.AutoButtonColor = false; b.Parent = gridFrame
 				Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
 				local lvlStr = tostring(i)
 				b.Activated:Connect(function() tryTeleportToLevel(lvlStr) end)
@@ -1288,14 +1430,9 @@ local buildOk, buildErr = pcall(function()
 					local b = Instance.new("TextButton")
 					b.Position = UDim2.new(col / 4, 0, 0, row * 46)
 					b.Size = UDim2.new(1 / 4, -8, 0, 38)
-					b.BackgroundColor3 = BG_ROW
-					b.BorderSizePixel = 0
-					b.Font = Enum.Font.GothamBold
-					b.TextSize = 13
-					b.TextColor3 = TEXT_BRIGHT
-					b.Text = tostring(i) .. suffix
-					b.AutoButtonColor = false
-					b.Parent = gridFrame
+					b.BackgroundColor3 = BG_ROW; b.BorderSizePixel = 0
+					b.Font = Enum.Font.GothamBold; b.TextSize = 13; b.TextColor3 = TEXT_BRIGHT
+					b.Text = tostring(i) .. suffix; b.AutoButtonColor = false; b.Parent = gridFrame
 					Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
 					local lvlStr = tostring(i) .. suffix
 					b.Activated:Connect(function() tryTeleportToLevel(lvlStr) end)
@@ -1306,6 +1443,7 @@ local buildOk, buildErr = pcall(function()
 	R.renderLevelGrid = renderGrid
 
 	modeBtn.Activated:Connect(function()
+		R.levelsList = nil
 		levelMode = (levelMode == "main") and "subsub" or "main"
 		renderGrid()
 	end)
@@ -1785,7 +1923,7 @@ for key, row in pairs(R.filterRow or {}) do
 	row.Activated:Connect(function() toggleCategory(key) end)
 end
 
--- Tracers, features etc. (same as v0.12.0)
+-- Tracers & rest of features (same as v0.12.0)
 local TRACERS = {on = false, lines = {}, running = false}
 local HAS_DRAWING = false
 do
@@ -1860,7 +1998,7 @@ local function setTracers(on)
 	end
 end
 
--- Smiler scan, auto-interact, X-ray, POV, vending, noclip
+-- Smiler scan, auto-interact, X-ray, POV, vending, noclip, hitbox, sword reach, auto-sword, pathfinder, fullbright, keypad solver, puzzle inspector
 local SMILER_TRACK = {parts = {}}
 local function scanSmilers()
 	local found = {}; local ok, desc = pcall(function() return Workspace:GetDescendants() end)
@@ -1951,7 +2089,6 @@ end)
 
 local XRAY = {on = false, tagged = {}, running = false}
 local XRAY_RULES = {"fake","inverted","ghost","nocollide","noclip","hidden","frown","mirror","secret","passage"}
-
 local function isFakeWallPart(part)
 	if getHostileHumanoidModel(part) then return false end
 	local own = part.Name:lower()
@@ -1966,7 +2103,6 @@ local function isFakeWallPart(part)
 	end
 	return false
 end
-
 local function clearXray()
 	for part, data in pairs(XRAY.tagged) do
 		pcall(function()
@@ -1976,7 +2112,6 @@ local function clearXray()
 	end
 	XRAY.tagged = {}
 end
-
 local function xrayScan()
 	if not XRAY.on then return end
 	local root = getRoot(); local rp = root and root.Position
@@ -2010,7 +2145,6 @@ local function xrayScan()
 		end
 	end
 end
-
 local function setFakeWallXray(on)
 	XRAY.on = on; SETTINGS.fakeWallXray = on
 	if R.paintXray then R.paintXray(on) end
@@ -2037,7 +2171,6 @@ local function applyThirdPerson()
 		if LP.CameraMaxZoomDistance < 14 then LP.CameraMaxZoomDistance = 14 end
 	end)
 end
-
 local function setThirdPerson(on)
 	SETTINGS.thirdPerson = on
 	if on then
@@ -2060,7 +2193,6 @@ local function setThirdPerson(on)
 		say("third person off")
 	end
 end
-
 task.spawn(function()
 	while true do
 		task.wait(0.4)
@@ -2068,11 +2200,9 @@ task.spawn(function()
 	end
 end)
 
--- Auto Vending
 local HASTE_ITEM_RULES = {"haste","speed","sprint","energy","boost","cola","soda","drink","coffee","espresso"}
 local HEAL_ITEM_RULES = {"heal","health","med","medkit","bandage","soda","drink","potion","regen","healthkit","firstaid","apple"}
 local ITEM_AUTO = {last = {haste = 0, heal = 0}, cooldown = 2.5}
-
 local function findItemByKind(kind)
 	local rules = kind == "haste" and HASTE_ITEM_RULES or HEAL_ITEM_RULES
 	local containers = {LP:FindFirstChild("Backpack"), LP.Character}
@@ -2085,7 +2215,6 @@ local function findItemByKind(kind)
 	end
 	return nil
 end
-
 local function useInventoryItem(obj)
 	if not obj or not obj.Parent or not obj:IsA("Tool") then return false end
 	local hum = getHum(); if not hum then return false end
@@ -2097,7 +2226,6 @@ local function useInventoryItem(obj)
 	pcall(function() if obj.Activate then obj:Activate() end end)
 	return true
 end
-
 local function findVendingByKind(kind)
 	local root = getRoot(); if not root then return nil end
 	local ok, parts = pcall(function() return Workspace:GetPartBoundsInRadius(root.Position, 24) end)
@@ -2112,9 +2240,7 @@ local function findVendingByKind(kind)
 				local cd = part:FindFirstChildOfClass("ClickDetector")
 				if prompt or cd then
 					local ptext = own .. " " .. pn
-					if prompt then
-						pcall(function() ptext = ptext .. " " .. (prompt.ActionText or "") .. " " .. (prompt.ObjectText or "") end)
-					end
+					if prompt then pcall(function() ptext = ptext .. " " .. (prompt.ActionText or "") .. " " .. (prompt.ObjectText or "") end) end
 					if matches(rules, ptext) or matches(rules, own) then return part, prompt, cd end
 				end
 			end
@@ -2122,35 +2248,26 @@ local function findVendingByKind(kind)
 	end
 	return nil
 end
-
 local function tryUseKind(kind)
 	local now = tick()
 	if now - (ITEM_AUTO.last[kind] or 0) <= ITEM_AUTO.cooldown then return false end
 	ITEM_AUTO.last[kind] = now
 	local item = findItemByKind(kind)
 	if item and useInventoryItem(item) then
-		print("[AUTO] used " .. kind .. " item: " .. item.Name)
-		return true
+		print("[AUTO] used " .. kind .. " item: " .. item.Name); return true
 	end
 	local part, prompt, cd = findVendingByKind(kind)
 	if part then
 		if prompt then
-			task.spawn(function()
-				pcall(function()
-					prompt:InputHoldBegin(); task.wait((prompt.HoldDuration or 0) + 0.05); prompt:InputHoldEnd()
-				end)
-			end)
-			print("[AUTO] used nearby vending for " .. kind .. ": " .. part.Name)
-			return true
+			task.spawn(function() pcall(function() prompt:InputHoldBegin(); task.wait((prompt.HoldDuration or 0) + 0.05); prompt:InputHoldEnd() end) end)
+			print("[AUTO] used nearby vending for " .. kind .. ": " .. part.Name); return true
 		elseif cd then
 			pcall(click, cd)
-			print("[AUTO] clicked nearby vending for " .. kind .. ": " .. part.Name)
-			return true
+			print("[AUTO] clicked nearby vending for " .. kind .. ": " .. part.Name); return true
 		end
 	end
 	return false
 end
-
 task.spawn(function()
 	while true do
 		task.wait(0.25)
@@ -2160,17 +2277,13 @@ task.spawn(function()
 				local d = getNearestSmilerDistance()
 				if d and d <= SMILER_NEAR_RANGE then tryUseKind("haste") end
 			end
-			if SETTINGS.autoHeal and hum.Health <= SETTINGS.healThreshold then
-				tryUseKind("heal")
-			end
+			if SETTINGS.autoHeal and hum.Health <= SETTINGS.healThreshold then tryUseKind("heal") end
 		end
 	end
 end)
 
--- Noclip
 local function applyNoclip()
-	local char = LP.Character
-	if not char then return end
+	local char = LP.Character; if not char then return end
 	for _, d in ipairs(char:GetDescendants()) do
 		if d:IsA("BasePart") then
 			if NOCLIP.saved[d] == nil then NOCLIP.saved[d] = d.CanCollide end
@@ -2178,14 +2291,12 @@ local function applyNoclip()
 		end
 	end
 end
-
 local function restoreNoclip()
 	for part, orig in pairs(NOCLIP.saved) do
 		if part and part.Parent then pcall(function() part.CanCollide = orig end) end
 	end
 	NOCLIP.saved = {}
 end
-
 local function setNoclip(on)
 	NOCLIP.on = on
 	if R.paintNoclip then R.paintNoclip(on) end
@@ -2197,15 +2308,12 @@ local function setNoclip(on)
 				restoreNoclip(); NOCLIP.running = false
 			end)
 		end
-		pcall(applyNoclip)
-		say("noclip on", Color3.fromRGB(120, 220, 255))
+		pcall(applyNoclip); say("noclip on", Color3.fromRGB(120, 220, 255))
 	else
-		restoreNoclip()
-		say("noclip off")
+		restoreNoclip(); say("noclip off")
 	end
 end
 
--- Hitbox
 local HITBOX_LEGEND = {
 	boss = {Color3.fromRGB(255, 60, 60), "BOSS"},
 	smiler = {Color3.fromRGB(255, 100, 200), "SMILER"},
@@ -2214,7 +2322,6 @@ local HITBOX_LEGEND = {
 	custom = {Color3.fromRGB(60, 220, 255), "HITBOX"},
 	sword = {Color3.fromRGB(255, 255, 255), "SWORD"},
 }
-
 local function hitboxCategoryForModel(model)
 	if model == LP.Character then return "player" end
 	local n = model.Name:lower()
@@ -2223,58 +2330,42 @@ local function hitboxCategoryForModel(model)
 	if model:FindFirstChildOfClass("Humanoid") then return "npc" end
 	return nil
 end
-
 local function removeHitbox(part)
-	local data = HITBOX.tagged[part]
-	if not data then return end
+	local data = HITBOX.tagged[part]; if not data then return end
 	pcall(function() if data.box then data.box:Destroy() end end)
 	HITBOX.tagged[part] = nil
 end
-
 local function clearHitboxes()
 	for part in pairs(HITBOX.tagged) do removeHitbox(part) end
 	HITBOX.tagged = {}
 end
-
 local function addHitboxBox(part, category)
 	if HITBOX.tagged[part] then return end
-	local info = HITBOX_LEGEND[category]
-	if not info then return end
+	local info = HITBOX_LEGEND[category]; if not info then return end
 	local box
 	local ok = pcall(function()
 		box = Instance.new("BoxHandleAdornment")
-		box.Name = "PM606_Hitbox_" .. category
-		box.Adornee = part
-		box.AlwaysOnTop = true
-		box.Color3 = info[1]
-		box.Transparency = 0.75
+		box.Name = "PM606_Hitbox_" .. category; box.Adornee = part; box.AlwaysOnTop = true
+		box.Color3 = info[1]; box.Transparency = 0.75
 		box.Size = part.Size + Vector3.new(0.15, 0.15, 0.15)
-		box.SizeRelativeToAdornee = false
-		box.ZIndex = 10
-		box.Parent = adornFolder
+		box.SizeRelativeToAdornee = false; box.ZIndex = 10; box.Parent = adornFolder
 	end)
 	if not ok or not box then
 		pcall(function()
 			box = Instance.new("SelectionBox")
-			box.Name = "PM606_Hitbox_" .. category
-			box.Adornee = part
-			box.LineThickness = 0.08
-			box.Color3 = info[1]
-			box.SurfaceColor3 = info[1]
-			box.SurfaceTransparency = 0.8
-			box.Parent = adornFolder
+			box.Name = "PM606_Hitbox_" .. category; box.Adornee = part
+			box.LineThickness = 0.08; box.Color3 = info[1]; box.SurfaceColor3 = info[1]
+			box.SurfaceTransparency = 0.8; box.Parent = adornFolder
 		end)
 	end
 	if box then HITBOX.tagged[part] = {box = box, cat = category} end
 end
-
 local function hitboxScan()
 	if not HITBOX.on then return end
 	local seen = {}
 	local ok, desc = pcall(function() return Workspace:GetDescendants() end)
 	if not ok or not desc then return end
 	local root = getRoot(); local rootPos = root and root.Position or nil
-
 	for _, obj in ipairs(desc) do
 		if obj:IsA("Model") then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
@@ -2287,15 +2378,11 @@ local function hitboxScan()
 							local isBody = n == "humanoidrootpart" or n == "head" or n == "torso"
 								or n == "upper torso" or n == "lower torso" or n:find("arm") or n:find("leg")
 							if isBody then
-								if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
-									addHitboxBox(p, cat); seen[p] = true
-								end
+								if not rootPos or (p.Position - rootPos).Magnitude <= 500 then addHitboxBox(p, cat); seen[p] = true end
 							elseif (p.Transparency > 0.9 or p.CanCollide == false) and p.Size.Magnitude > 1 then
 								local pn = p.Name:lower()
 								if pn:find("hitbox") or pn:find("hurtbox") or pn:find("hit") or pn:find("box") then
-									if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
-										addHitboxBox(p, "custom"); seen[p] = true
-									end
+									if not rootPos or (p.Position - rootPos).Magnitude <= 500 then addHitboxBox(p, "custom"); seen[p] = true end
 								end
 							end
 						end
@@ -2304,33 +2391,25 @@ local function hitboxScan()
 			end
 		end
 	end
-
 	for _, obj in ipairs(desc) do
 		if obj:IsA("BasePart") then
 			local n = obj.Name:lower()
 			if n:find("hitbox") or n:find("hurtbox") then
-				if not rootPos or (obj.Position - rootPos).Magnitude <= 500 then
-					addHitboxBox(obj, "custom"); seen[obj] = true
-				end
+				if not rootPos or (obj.Position - rootPos).Magnitude <= 500 then addHitboxBox(obj, "custom"); seen[obj] = true end
 			end
 		end
 	end
-
 	local sword = getSwordCached()
 	if sword then
 		local blade = getSwordBlade(sword)
 		if blade then addHitboxBox(blade, "sword"); seen[blade] = true end
 	end
-
 	local dead = {}
 	for part in pairs(HITBOX.tagged) do
-		if not part.Parent or not seen[part] or (rootPos and (part.Position - rootPos).Magnitude > 600) then
-			table.insert(dead, part)
-		end
+		if not part.Parent or not seen[part] or (rootPos and (part.Position - rootPos).Magnitude > 600) then table.insert(dead, part) end
 	end
 	for _, part in ipairs(dead) do removeHitbox(part) end
 end
-
 local function setHitboxViewer(on)
 	HITBOX.on = on
 	if R.paintHitbox then R.paintHitbox(on) end
@@ -2342,41 +2421,34 @@ local function setHitboxViewer(on)
 				clearHitboxes(); HITBOX.running = false
 			end)
 		end
-		task.spawn(hitboxScan)
-		say("hitbox viewer on", Color3.fromRGB(100, 220, 255))
+		task.spawn(hitboxScan); say("hitbox viewer on", Color3.fromRGB(100, 220, 255))
 	else
 		clearHitboxes(); say("hitbox viewer off")
 	end
 end
 
--- Sword reach
 local function findLongestAxis(size)
 	local len, axis = size.X, 1
 	if size.Y > len then len, axis = size.Y, 2 end
 	if size.Z > len then len, axis = size.Z, 3 end
 	return axis, len
 end
-
 local function addStudsAlongLongestAxis(size, studs)
 	local axis = findLongestAxis(size)
 	if axis == 1 then return Vector3.new(size.X + studs, size.Y, size.Z)
 	elseif axis == 2 then return Vector3.new(size.X, size.Y + studs, size.Z)
 	else return Vector3.new(size.X, size.Y, size.Z + studs) end
 end
-
 local function applyReachToSword(sword)
 	if not sword then return end
-	local hitPart = findSwordHitPart(sword)
-	if not hitPart then return end
+	local hitPart = findSwordHitPart(sword); if not hitPart then return end
 	if not SWORD_REACH.saved[hitPart] then SWORD_REACH.saved[hitPart] = {originalSize = hitPart.Size} end
 	local orig = SWORD_REACH.saved[hitPart].originalSize
 	local newSize = addStudsAlongLongestAxis(orig, SWORD_REACH.extraStuds)
 	if hitPart.Size ~= newSize then pcall(function() hitPart.Size = newSize end) end
 end
-
 applyReachToAllSwords = function()
-	local char = LP.Character
-	local bp = LP:FindFirstChild("Backpack")
+	local char = LP.Character; local bp = LP:FindFirstChild("Backpack")
 	for _, cont in ipairs({char, bp}) do
 		if cont then
 			for _, obj in ipairs(cont:GetChildren()) do
@@ -2385,26 +2457,20 @@ applyReachToAllSwords = function()
 		end
 	end
 end
-
 local function restoreReachAll()
 	for part, data in pairs(SWORD_REACH.saved) do
 		if part and part.Parent then pcall(function() part.Size = data.originalSize end) end
 	end
 	SWORD_REACH.saved = {}
 end
-
 local function cleanupReachSaved()
 	for part in pairs(SWORD_REACH.saved) do
 		if not part or not part.Parent then SWORD_REACH.saved[part] = nil end
 	end
 end
-
 local function swordReachLoop()
-	while SWORD_REACH.enabled do
-		pcall(applyReachToAllSwords); pcall(cleanupReachSaved); task.wait(0.25)
-	end
+	while SWORD_REACH.enabled do pcall(applyReachToAllSwords); pcall(cleanupReachSaved); task.wait(0.25) end
 end
-
 local function setSwordReach(on)
 	SWORD_REACH.enabled = on
 	if R.paintReach then R.paintReach(on) end
@@ -2420,7 +2486,6 @@ local function setSwordReach(on)
 	end
 end
 
--- Auto-sword
 local function autoSwordStep()
 	local char = LP.Character; if not char then return end
 	local hum = char:FindFirstChildOfClass("Humanoid")
@@ -2439,12 +2504,9 @@ local function autoSwordStep()
 	local blade = getSwordBlade(sword)
 	local bossCenter, bossSize = getBossBoundsCached(boss)
 	if not bossCenter or not bossSize then return end
-	local pad = AUTO_SWORD.pad
-	local bladeHalf = bladeHalfLength(blade)
+	local pad = AUTO_SWORD.pad; local bladeHalf = bladeHalfLength(blade)
 	local inRange = isInsideBounds(root.Position, bossCenter, bossSize, pad)
-	if not inRange and blade then
-		inRange = isInsideBounds(blade.Position, bossCenter, bossSize, pad + bladeHalf)
-	end
+	if not inRange and blade then inRange = isInsideBounds(blade.Position, bossCenter, bossSize, pad + bladeHalf) end
 	if inRange then
 		local now = os.clock()
 		if now - AUTO_SWORD.lastSwing >= AUTO_SWORD.minDelay and sword.Enabled then
@@ -2453,11 +2515,9 @@ local function autoSwordStep()
 		end
 	end
 end
-
 local function autoSwordLoop()
 	while AUTO_SWORD.enabled do pcall(autoSwordStep); task.wait(0.05) end
 end
-
 local function setAutoSword(on)
 	AUTO_SWORD.enabled = on
 	if R.paintSword then R.paintSword(on) end
@@ -2472,7 +2532,6 @@ local function setAutoSword(on)
 	end
 end
 
--- Pathfinder
 local function getPathTarget()
 	local root = getRoot(); if not root then return nil end
 	local rp = root.Position
@@ -2488,12 +2547,10 @@ local function getPathTarget()
 	if #res > 0 then return res[1].part end
 	return nil
 end
-
 local function clearPathLines()
 	for _, line in pairs(PATHFINDER.lines) do pcall(function() line:Remove() end) end
 	PATHFINDER.lines = {}
 end
-
 local function computePath(target)
 	local root = getRoot(); local hum = getHum()
 	if not root or not hum or not target then return false end
@@ -2518,7 +2575,6 @@ local function computePath(target)
 	PATHFINDER.waypoints = waypoints
 	return true
 end
-
 local function updatePathLines()
 	if not HAS_DRAWING or not PATHFINDER.on then return end
 	local cam = Workspace.CurrentCamera; if not cam then return end
@@ -2534,16 +2590,12 @@ local function updatePathLines()
 		if not line then
 			local ok, nl = pcall(function() return Drawing.new("Line") end)
 			if ok and nl then
-				line = nl
-				line.Thickness = 2
-				line.Transparency = 0.45
-				line.Color = Color3.fromRGB(120, 255, 200)
-				PATHFINDER.lines[i] = line
+				line = nl; line.Thickness = 2; line.Transparency = 0.45
+				line.Color = Color3.fromRGB(120, 255, 200); PATHFINDER.lines[i] = line
 			end
 		end
 		if line then
-			local a = wps[i].Position
-			local b = wps[i + 1].Position
+			local a = wps[i].Position; local b = wps[i + 1].Position
 			local sa, inA = cam:WorldToViewportPoint(a)
 			local sb, inB = cam:WorldToViewportPoint(b)
 			local validA = inA and sa.X == sa.X and sa.Y == sa.Y and math.abs(sa.X) < 1e6 and math.abs(sa.Y) < 1e6
@@ -2558,7 +2610,6 @@ local function updatePathLines()
 		end
 	end
 end
-
 local function setPathfinder(on)
 	PATHFINDER.on = on
 	if R.paintPathfinder then R.paintPathfinder(on) end
@@ -2573,42 +2624,30 @@ local function setPathfinder(on)
 			PATHFINDER.running = true
 			task.spawn(function()
 				while PATHFINDER.on do
-					local root = getRoot()
-					local target = getPathTarget()
-					local now = os.clock()
+					local root = getRoot(); local target = getPathTarget(); local now = os.clock()
 					if root and target then
 						local need = (now - (PATHFINDER.lastCompute or 0) > 1.5)
 							or (PATHFINDER.target ~= target)
 							or (PATHFINDER.lastStart and (root.Position - PATHFINDER.lastStart).Magnitude > 8)
 						if need then
-							PATHFINDER.target = target
-							PATHFINDER.lastCompute = now
-							PATHFINDER.lastStart = root.Position
+							PATHFINDER.target = target; PATHFINDER.lastCompute = now; PATHFINDER.lastStart = root.Position
 							local ok = computePath(target)
-							if not ok then
-								PATHFINDER.waypoints = {{Position = root.Position},{Position = target.Position}}
-							end
+							if not ok then PATHFINDER.waypoints = {{Position = root.Position},{Position = target.Position}} end
 						end
 					else
 						PATHFINDER.waypoints = {}
 					end
-					pcall(updatePathLines)
-					task.wait(0.1)
+					pcall(updatePathLines); task.wait(0.1)
 				end
-				clearPathLines()
-				PATHFINDER.waypoints = {}
-				PATHFINDER.running = false
+				clearPathLines(); PATHFINDER.waypoints = {}; PATHFINDER.running = false
 			end)
 		end
 		say("pathfinder on", Color3.fromRGB(120, 255, 200))
 	else
-		clearPathLines()
-		PATHFINDER.waypoints = {}
-		say("pathfinder off")
+		clearPathLines(); PATHFINDER.waypoints = {}; say("pathfinder off")
 	end
 end
 
--- Fullbright
 local FB = {on = false, old = {}}
 local function setFullbright(on)
 	FB.on = on
@@ -2626,7 +2665,6 @@ local function setFullbright(on)
 	end
 end
 
--- Keypad solver
 local function findKeypadPart()
 	local root = getRoot(); local best, bestDist = nil, math.huge
 	for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -2637,7 +2675,6 @@ local function findKeypadPart()
 	end
 	return best
 end
-
 local function fallbackKeypad()
 	local root = getRoot(); if not root then return nil end
 	local best, bestDist = nil, nil
@@ -2649,7 +2686,6 @@ local function fallbackKeypad()
 	end
 	return best
 end
-
 local function keypadDetectors(pad)
 	local list = {}
 	for _, d in ipairs(Workspace:GetDescendants()) do
@@ -2659,7 +2695,6 @@ local function keypadDetectors(pad)
 	end
 	return list
 end
-
 local function buildDigitMap(pad, detectors)
 	local map, spare = {}, {}
 	for _, d in ipairs(detectors) do
@@ -2680,18 +2715,14 @@ local function buildDigitMap(pad, detectors)
 	end
 	return map, spare[1]
 end
-
 local function doorStillClosed(pad)
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("BasePart") and obj.Name:lower():find("door") then
-			if (obj.Position - pad.Position).Magnitude < 50 and obj.Transparency < 0.85 and obj.CanCollide then
-				return true
-			end
+			if (obj.Position - pad.Position).Magnitude < 50 and obj.Transparency < 0.85 and obj.CanCollide then return true end
 		end
 	end
 	return false
 end
-
 local function enterCode(code)
 	code = tostring(code):gsub("%D", "")
 	if code == "" then return false, "empty code" end
@@ -2716,7 +2747,6 @@ local function enterCode(code)
 	if confirm then task.wait(0.12); click(confirm) end
 	return true, code
 end
-
 local function solveKeypad(code)
 	local ok, label = enterCode(code)
 	if not ok then return false, label end
@@ -2737,7 +2767,6 @@ local function solveKeypad(code)
 	return false, "code entered, door unchanged"
 end
 
--- Puzzle inspector (same as v0.12.0)
 local INSPECT_KEYWORDS = {
 	"lever","switch","puzzle","combo","sequence","solve","answer","target",
 	"correct","solution","valve","crank","dial","keypad","code","button",
@@ -2746,66 +2775,45 @@ local INSPECT_KEYWORDS = {
 local function hasInspectKeyword(name)
 	if not name then return false end
 	local n = tostring(name):lower()
-	for _, k in ipairs(INSPECT_KEYWORDS) do
-		if n:find(k, 1, true) then return true end
-	end
+	for _, k in ipairs(INSPECT_KEYWORDS) do if n:find(k, 1, true) then return true end end
 	return false
 end
-
 local function dumpAttrs(obj, prefix)
 	if not obj then return end
 	local ok, attrs = pcall(function() return obj:GetAttributes() end)
 	if not ok or not attrs then return end
-	for k, v in pairs(attrs) do
-		print(string.format("[INSPECT] %s attr %s = %s", prefix, tostring(k), tostring(v)))
-	end
+	for k, v in pairs(attrs) do print(string.format("[INSPECT] %s attr %s = %s", prefix, tostring(k), tostring(v))) end
 end
-
 local function dumpValues(container, prefix, maxCount)
 	if not container then return end
-	maxCount = maxCount or 30
-	local count = 0
+	maxCount = maxCount or 30; local count = 0
 	for _, d in ipairs(container:GetDescendants()) do
 		if d:IsA("ValueBase") then
 			count += 1
-			if count <= maxCount then
-				print(string.format("[INSPECT] %s value %s %s = %s", prefix, d.ClassName, d.Name, tostring(d.Value)))
-			end
+			if count <= maxCount then print(string.format("[INSPECT] %s value %s %s = %s", prefix, d.ClassName, d.Name, tostring(d.Value))) end
 		end
 	end
-	if count > maxCount then
-		print(string.format("[INSPECT] %s ... (%d more values omitted)", prefix, count - maxCount))
-	end
+	if count > maxCount then print(string.format("[INSPECT] %s ... (%d more values omitted)", prefix, count - maxCount)) end
 end
-
 local function dumpSounds(container, prefix)
 	if not container then return end
 	for _, d in ipairs(container:GetDescendants()) do
-		if d:IsA("Sound") then
-			print(string.format("[INSPECT] %s sound %s SoundId=%s Playing=%s", prefix, d.Name, tostring(d.SoundId), tostring(d.Playing)))
-		end
+		if d:IsA("Sound") then print(string.format("[INSPECT] %s sound %s SoundId=%s Playing=%s", prefix, d.Name, tostring(d.SoundId), tostring(d.Playing))) end
 	end
 end
-
 local function dumpVisuals(container, prefix, limit)
 	if not container then return end
-	limit = limit or 25
-	local shown = 0
+	limit = limit or 25; local shown = 0
 	for _, d in ipairs(container:GetDescendants()) do
 		if shown >= limit then break end
 		if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 			local t = d.Text
-			if t and #t > 0 then
-				shown += 1
-				print(string.format("[INSPECT] %s text [%s] %s -> %s", prefix, d.ClassName, t, d:GetFullName()))
-			end
+			if t and #t > 0 then shown += 1; print(string.format("[INSPECT] %s text [%s] %s -> %s", prefix, d.ClassName, t, d:GetFullName())) end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
-			shown += 1
-			print(string.format("[INSPECT] %s decal [%s] %s -> %s", prefix, d.ClassName, tostring(d.Texture), d:GetFullName()))
+			shown += 1; print(string.format("[INSPECT] %s decal [%s] %s -> %s", prefix, d.ClassName, tostring(d.Texture), d:GetFullName()))
 		end
 	end
 end
-
 local function tryReadScript(obj)
 	if not obj then return end
 	local okDec, dec = pcall(function() return decompile and decompile(obj) end)
@@ -2824,26 +2832,19 @@ local function tryReadScript(obj)
 		return
 	end
 	local okByte, bytecode = pcall(function() return getscriptbytecode and getscriptbytecode(obj) end)
-	if okByte and bytecode then
-		print("[INSPECT]   bytecode length=" .. #tostring(bytecode))
-	end
+	if okByte and bytecode then print("[INSPECT]   bytecode length=" .. #tostring(bytecode)) end
 end
-
 local function inspectPuzzle()
 	local t0 = tick()
 	print("[INSPECT] ================ PUZZLE / LEVER SCAN ================")
-	local root = getRoot()
-	if not root then print("[INSPECT] no character root"); return end
+	local root = getRoot(); if not root then print("[INSPECT] no character root"); return end
 	local rp = root.Position
 	print(string.format("[INSPECT] player pos = %s", tostring(rp)))
-
 	local seenObjs = {}
 	local function markSeen(o)
 		if seenObjs[o] then return false end
-		seenObjs[o] = true
-		return true
+		seenObjs[o] = true; return true
 	end
-
 	local okB, nearby = pcall(function() return Workspace:GetPartBoundsInRadius(rp, 60) end)
 	if okB and nearby then
 		print(string.format("[INSPECT] nearby parts (60 st): %d", #nearby))
@@ -2859,23 +2860,15 @@ local function inspectPuzzle()
 						part:GetFullName(), part.ClassName, tostring(part.Position), tostring(part.Orientation),
 						tostring(part.Size), tostring(part.CanCollide), part.Transparency))
 					dumpAttrs(part, "part")
-					if part.Parent and part.Parent ~= Workspace then
-						dumpAttrs(part.Parent, "parent(" .. part.Parent.Name .. ")")
-					end
+					if part.Parent and part.Parent ~= Workspace then dumpAttrs(part.Parent, "parent(" .. part.Parent.Name .. ")") end
 					local cd = part:FindFirstChildOfClass("ClickDetector")
 					if cd then print(string.format("[INSPECT]   ClickDetector MaxDist=%s", tostring(cd.MaxActivationDistance))) end
 					local pr = part:FindFirstChildOfClass("ProximityPrompt")
-					if pr then
-						print(string.format("[INSPECT]   ProximityPrompt Action=%s Object=%s Hold=%s",
-							tostring(pr.ActionText), tostring(pr.ObjectText), tostring(pr.HoldDuration)))
-					end
+					if pr then print(string.format("[INSPECT]   ProximityPrompt Action=%s Object=%s Hold=%s", tostring(pr.ActionText), tostring(pr.ObjectText), tostring(pr.HoldDuration))) end
 					local container = part
 					if part.Parent and (part.Parent:IsA("Model") or part.Parent:IsA("Folder")) then
 						local cnt = 0
-						for _, d in ipairs(part.Parent:GetDescendants()) do
-							cnt += 1
-							if cnt > 400 then break end
-						end
+						for _, d in ipairs(part.Parent:GetDescendants()) do cnt += 1; if cnt > 400 then break end end
 						if cnt <= 400 then container = part.Parent end
 					end
 					dumpValues(container, "lever-model", 20)
@@ -2885,23 +2878,19 @@ local function inspectPuzzle()
 			end
 		end
 	end
-
 	local okD, desc = pcall(function() return Workspace:GetDescendants() end)
 	if okD and desc then
 		local scanned = 0
 		for _, obj in ipairs(desc) do
-			scanned += 1
-			if scanned > 150000 then break end
+			scanned += 1; if scanned > 150000 then break end
 			if (obj:IsA("Model") or obj:IsA("Folder")) and hasInspectKeyword(obj.Name) then
 				if markSeen(obj) then
 					print(string.format("[INSPECT] MODEL %s [%s]", obj:GetFullName(), obj.ClassName))
-					dumpAttrs(obj, "model")
-					dumpValues(obj, "model", 25)
+					dumpAttrs(obj, "model"); dumpValues(obj, "model", 25)
 				end
 			end
 		end
 	end
-
 	for _, svcName in ipairs({"ReplicatedStorage", "ReplicatedFirst"}) do
 		local svc = game:FindFirstChild(svcName)
 		if svc then
@@ -2913,11 +2902,9 @@ local function inspectPuzzle()
 						if markSeen(obj) then
 							print(string.format("[INSPECT] %s %s [%s]", svcName, obj:GetFullName(), obj.ClassName))
 							dumpAttrs(obj, svcName)
-							if obj:IsA("ValueBase") then
-								print(string.format("[INSPECT]   value = %s", tostring(obj.Value)))
+							if obj:IsA("ValueBase") then print(string.format("[INSPECT]   value = %s", tostring(obj.Value)))
 							elseif obj:IsA("ModuleScript") or obj:IsA("LocalScript") then
-								print("[INSPECT]   (script — attempting static read)")
-								tryReadScript(obj)
+								print("[INSPECT]   (script — attempting static read)"); tryReadScript(obj)
 							end
 						end
 					end
@@ -2925,14 +2912,12 @@ local function inspectPuzzle()
 			end
 		end
 	end
-
 	print("[INSPECT] --- Remotes mentioning puzzle keywords ---")
 	local okG, gDesc = pcall(function() return game:GetDescendants() end)
 	if okG and gDesc then
 		local scanned = 0
 		for _, obj in ipairs(gDesc) do
-			scanned += 1
-			if scanned > 200000 then break end
+			scanned += 1; if scanned > 200000 then break end
 			if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("BindableEvent") or obj:IsA("BindableFunction") then
 				local pName = obj.Parent and obj.Parent.Name or ""
 				if hasInspectKeyword(obj.Name) or hasInspectKeyword(pName) then
@@ -2941,14 +2926,11 @@ local function inspectPuzzle()
 			end
 		end
 	end
-
 	print("[INSPECT] --- Clues (texts/decals/sounds) ---")
 	if okD and desc then
-		local clueCount = 0
-		local scanned = 0
+		local clueCount = 0; local scanned = 0
 		for _, obj in ipairs(desc) do
-			scanned += 1
-			if scanned > 150000 then break end
+			scanned += 1; if scanned > 150000 then break end
 			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 				local t = obj.Text
 				if t and #t > 0 and (#t <= 40) and (t:match("%d") or hasInspectKeyword(t)) then
@@ -2959,25 +2941,18 @@ local function inspectPuzzle()
 				local tid = obj.Texture or ""
 				if hasInspectKeyword(obj.Name) or tid:match("%d%d%d") then
 					clueCount += 1
-					if clueCount <= 60 then
-						print(string.format("[INSPECT] DECAL %s %s -> %s", obj.Name, tid, obj:GetFullName()))
-					end
+					if clueCount <= 60 then print(string.format("[INSPECT] DECAL %s %s -> %s", obj.Name, tid, obj:GetFullName())) end
 				end
 			elseif obj:IsA("Sound") then
 				local sid = obj.SoundId or ""
 				if hasInspectKeyword(obj.Name) or hasInspectKeyword(obj.Parent and obj.Parent.Name or "") then
 					clueCount += 1
-					if clueCount <= 40 then
-						print(string.format("[INSPECT] SOUND %s %s playing=%s -> %s", obj.Name, sid, tostring(obj.Playing), obj:GetFullName()))
-					end
+					if clueCount <= 40 then print(string.format("[INSPECT] SOUND %s %s playing=%s -> %s", obj.Name, sid, tostring(obj.Playing), obj:GetFullName())) end
 				end
 			end
 		end
-		if clueCount > 60 then
-			print(string.format("[INSPECT] ... %d clues total (%d omitted)", clueCount, clueCount - 60))
-		end
+		if clueCount > 60 then print(string.format("[INSPECT] ... %d clues total (%d omitted)", clueCount, clueCount - 60)) end
 	end
-
 	print("[INSPECT] --- Nearby scripts static read ---")
 	if okD and desc then
 		local scriptCount = 0
@@ -2993,15 +2968,13 @@ local function inspectPuzzle()
 					scriptCount += 1
 					if scriptCount <= 15 then
 						print(string.format("[INSPECT] SCRIPT %s [%s]", obj:GetFullName(), obj.ClassName))
-						dumpAttrs(obj, "script")
-						tryReadScript(obj)
+						dumpAttrs(obj, "script"); tryReadScript(obj)
 					end
 				end
 			end
 		end
 		if scriptCount == 0 then print("[INSPECT] (no nearby puzzle scripts found)") end
 	end
-
 	print("[INSPECT] --- Player inventory puzzle items ---")
 	local containers = {LP:FindFirstChild("Backpack"), LP.Character}
 	for _, cont in ipairs(containers) do
@@ -3014,7 +2987,6 @@ local function inspectPuzzle()
 			end
 		end
 	end
-
 	local ms = math.floor((tick() - t0) * 1000)
 	print(string.format("[INSPECT] ================ DONE (%d ms) ================", ms))
 end
@@ -3031,68 +3003,43 @@ local lastToggle = 0
 local function setPanelOpen(open, instant)
 	panelOpen = open
 	if instant then
-		panelAnimating = false
-		fabAnimating = false
+		panelAnimating = false; fabAnimating = false
 		panel.Visible = open
 		panel.GroupTransparency = open and 0 or 1
 		panelScale.Scale = 1
-		fab.Visible = not open
-		fab.BackgroundTransparency = 0
-		fab.TextTransparency = 0
-		fab.Text = open and "X" or "PM"
-		fabScale.Scale = 1
+		fab.Visible = not open; fab.BackgroundTransparency = 0; fab.TextTransparency = 0
+		fab.Text = open and "X" or "PM"; fabScale.Scale = 1
 		if open then clampPanel() else clampFabPos() end
 		return
 	end
-
 	if open then
-		panelAnimating = true
-		panel.Visible = true
-		panel.GroupTransparency = 1
-		panelScale.Scale = 0.92
+		panelAnimating = true; panel.Visible = true; panel.GroupTransparency = 1; panelScale.Scale = 0.92
 		tween(panel, {GroupTransparency = 0}, 0.18)
 		tween(panelScale, {Scale = 1}, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 		clampPanel()
-
-		fabAnimating = true
-		fab.Text = "X"
+		fabAnimating = true; fab.Text = "X"
 		tween(fabScale, {Scale = 0.1}, 0.14)
 		tween(fab, {BackgroundTransparency = 1, TextTransparency = 1}, 0.14)
-		task.delay(0.15, function()
-			fabAnimating = false
-			if panelOpen then fab.Visible = false end
-		end)
+		task.delay(0.15, function() fabAnimating = false; if panelOpen then fab.Visible = false end end)
 		task.delay(0.22, function() panelAnimating = false end)
 	else
 		panelAnimating = true
 		tween(panel, {GroupTransparency = 1}, 0.16)
 		tween(panelScale, {Scale = 0.9}, 0.16)
-		task.delay(0.17, function()
-			panelAnimating = false
-			if not panelOpen then panel.Visible = false end
-		end)
-
-		fabAnimating = true
-		fab.Visible = true
-		fab.Text = "PM"
-		fab.BackgroundTransparency = 1
-		fab.TextTransparency = 1
-		fabScale.Scale = 0.1
+		task.delay(0.17, function() panelAnimating = false; if not panelOpen then panel.Visible = false end end)
+		fabAnimating = true; fab.Visible = true; fab.Text = "PM"
+		fab.BackgroundTransparency = 1; fab.TextTransparency = 1; fabScale.Scale = 0.1
 		clampFabPos()
 		tween(fabScale, {Scale = 1}, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 		tween(fab, {BackgroundTransparency = 0, TextTransparency = 0}, 0.18)
-		task.delay(0.22, function()
-			fabAnimating = false
-			if panelOpen then fab.Visible = false end
-		end)
+		task.delay(0.22, function() fabAnimating = false; if panelOpen then fab.Visible = false end end)
 	end
 end
 
 local function togglePanel()
 	local now = os.clock()
 	if now - lastToggle < 0.2 then return end
-	lastToggle = now
-	setPanelOpen(not panelOpen)
+	lastToggle = now; setPanelOpen(not panelOpen)
 end
 
 if R.close then R.close.Activated:Connect(function() setPanelOpen(false) end) end
@@ -3110,9 +3057,7 @@ local function fabRelease()
 	tween(fabScale, {Scale = 1}, 0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 end
 fab.InputEnded:Connect(function(inp)
-	if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-		fabRelease()
-	end
+	if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then fabRelease() end
 end)
 fab.MouseLeave:Connect(fabRelease)
 
@@ -3134,40 +3079,23 @@ if R.espRow then
 		say(ESP.on and "esp on" or "esp off", ESP.on and Color3.fromRGB(110, 220, 255) or nil)
 	end)
 end
-
 if R.fullbrightRow then
 	R.fullbrightRow.Activated:Connect(function()
 		setFullbright(not FB.on)
 		say(FB.on and "fullbright on" or "fullbright off", FB.on and Color3.fromRGB(255, 230, 120) or nil)
 	end)
 end
-
 if R.tracerRow then
 	R.tracerRow.Activated:Connect(function()
 		setTracers(not TRACERS.on)
 		say(TRACERS.on and "tracers on" or "tracers off", TRACERS.on and Color3.fromRGB(110, 220, 255) or nil)
 	end)
 end
-
-if R.xrayRow then
-	R.xrayRow.Activated:Connect(function() setFakeWallXray(not SETTINGS.fakeWallXray) end)
-end
-
-if R.povRow then
-	R.povRow.Activated:Connect(function() setThirdPerson(not SETTINGS.thirdPerson) end)
-end
-
-if R.hitboxRow then
-	R.hitboxRow.Activated:Connect(function() setHitboxViewer(not HITBOX.on) end)
-end
-
-if R.pathRow then
-	R.pathRow.Activated:Connect(function() setPathfinder(not PATHFINDER.on) end)
-end
-
-if R.noclipRow then
-	R.noclipRow.Activated:Connect(function() setNoclip(not NOCLIP.on) end)
-end
+if R.xrayRow then R.xrayRow.Activated:Connect(function() setFakeWallXray(not SETTINGS.fakeWallXray) end) end
+if R.povRow then R.povRow.Activated:Connect(function() setThirdPerson(not SETTINGS.thirdPerson) end) end
+if R.hitboxRow then R.hitboxRow.Activated:Connect(function() setHitboxViewer(not HITBOX.on) end) end
+if R.pathRow then R.pathRow.Activated:Connect(function() setPathfinder(not PATHFINDER.on) end) end
+if R.noclipRow then R.noclipRow.Activated:Connect(function() setNoclip(not NOCLIP.on) end) end
 
 if R.interactRow then
 	R.interactRow.Activated:Connect(function()
@@ -3176,7 +3104,6 @@ if R.interactRow then
 		say(SETTINGS.autoInteract and "auto-interact on" or "auto-interact off", SETTINGS.autoInteract and Color3.fromRGB(200, 255, 180) or nil)
 	end)
 end
-
 if R.hasteRow then
 	R.hasteRow.Activated:Connect(function()
 		SETTINGS.autoHaste = not SETTINGS.autoHaste
@@ -3185,7 +3112,6 @@ if R.hasteRow then
 		if SETTINGS.autoHaste then task.spawn(scanSmilers) end
 	end)
 end
-
 if R.healRow then
 	R.healRow.Activated:Connect(function()
 		SETTINGS.autoHeal = not SETTINGS.autoHeal
@@ -3193,14 +3119,8 @@ if R.healRow then
 		say(SETTINGS.autoHeal and "auto-heal on" or "auto-heal off", SETTINGS.autoHeal and Color3.fromRGB(120, 255, 160) or nil)
 	end)
 end
-
-if R.swordRow then
-	R.swordRow.Activated:Connect(function() setAutoSword(not AUTO_SWORD.enabled) end)
-end
-
-if R.reachRow then
-	R.reachRow.Activated:Connect(function() setSwordReach(not SWORD_REACH.enabled) end)
-end
+if R.swordRow then R.swordRow.Activated:Connect(function() setAutoSword(not AUTO_SWORD.enabled) end) end
+if R.reachRow then R.reachRow.Activated:Connect(function() setSwordReach(not SWORD_REACH.enabled) end) end
 
 if R.solve then
 	R.solve.Activated:Connect(function()
@@ -3212,7 +3132,6 @@ if R.solve then
 		R.solve.BackgroundColor3 = Color3.fromRGB(90, 58, 165); busy = false
 	end)
 end
-
 if R.dump then
 	R.dump.Activated:Connect(function()
 		print("[DUMP] ESP on=" .. tostring(ESP.on) .. " tagged=" .. tostring(ESP.count))
@@ -3222,7 +3141,6 @@ if R.dump then
 		say("debug dump printed to console")
 	end)
 end
-
 if R.inspect then
 	R.inspect.Activated:Connect(function()
 		say("running puzzle scanner...", Color3.fromRGB(180, 130, 255))
@@ -3232,7 +3150,6 @@ if R.inspect then
 		end)
 	end)
 end
-
 if R.reset then
 	R.reset.Activated:Connect(function()
 		lastVp = Vector2.new(); didInitPos = false; resizeUI()
@@ -3252,9 +3169,7 @@ LP.CharacterAdded:Connect(function()
 	task.wait(1.2)
 	if not busy then say("respawned - ready") end
 	if NOCLIP.on then task.defer(function() pcall(applyNoclip) end) end
-	if ESP.on then
-		task.defer(function() clearESP(); task.wait(0.5); pcall(espScan) end)
-	end
+	if ESP.on then task.defer(function() clearESP(); task.wait(0.5); pcall(espScan) end) end
 end)
 
 task.spawn(function()
@@ -3291,5 +3206,5 @@ end)
 resizeUI()
 setPanelOpen(true, true)
 
-print("[PM 6:06 Hub] v0.13.0 loaded | Parent: " .. parentName)
+print("[PM 6:06 Hub] v0.13.1 loaded | Parent: " .. parentName)
 say("loaded (" .. parentName .. ")", ACCENT)
