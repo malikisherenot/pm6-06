@@ -1,4 +1,4 @@
--- PM 6:06 Mobile Hub v0.12.0
+-- PM 6:06 Mobile Hub v0.13.0
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
@@ -47,16 +47,8 @@ local SETTINGS = {
 
 local SMILER_NEAR_RANGE = 60
 
-local AUTO_SWORD = {
-	enabled = false, running = false,
-	lastSwing = 0, minDelay = 0.12, pad = 5,
-}
-
-local SWORD_REACH = {
-	enabled = false, extraStuds = 20,
-	saved = {}, running = false,
-}
-
+local AUTO_SWORD = { enabled = false, running = false, lastSwing = 0, minDelay = 0.12, pad = 5 }
+local SWORD_REACH = { enabled = false, extraStuds = 20, saved = {}, running = false }
 local HITBOX = { on = false, tagged = {}, running = false }
 local PATHFINDER = { on = false, lines = {}, running = false, waypoints = {}, target = nil, lastCompute = 0, lastStart = nil }
 local NOCLIP = { on = false, running = false, saved = {} }
@@ -156,6 +148,294 @@ local function scoreName(name)
 end
 
 -- ============================================================
+-- LEVEL TELEPORTER HELPERS
+-- ============================================================
+
+local function detectCurrentSublevel()
+	for _, attr in ipairs({"Sublevel","Level","SubLevel","CurrentLevel","CurrentSublevel","CurLevel","CurSublevel"}) do
+		local v = LP:GetAttribute(attr)
+		if v ~= nil then return tostring(v) end
+	end
+	local gameFolder = Workspace:FindFirstChild("Game")
+	if gameFolder then
+		local map = gameFolder:FindFirstChild("Map")
+		if map then
+			for _, attr in ipairs({"Sublevel","Level","SubLevel","Name","Current","Index"}) do
+				local v = map:GetAttribute(attr)
+				if v ~= nil then return tostring(v) end
+			end
+			for _, cname in ipairs({"Sublevel","Level","SubLevel","Current","Index"}) do
+				local v = map:FindFirstChild(cname)
+				if v and v:IsA("ValueBase") then return tostring(v.Value) end
+			end
+			local m = map.Name:match("(%d+%s*[A-Za-z]?)")
+			if m then return (m:gsub("%s+", "")) end
+		end
+	end
+	local rs = game:GetService("ReplicatedStorage")
+	for _, d in ipairs(rs:GetDescendants()) do
+		if d:IsA("ValueBase") then
+			local n = d.Name:lower()
+			if (n:find("current") or n:find("active")) and (n:find("level") or n:find("sub")) then
+				return tostring(d.Value)
+			end
+		end
+	end
+	return "?"
+end
+
+local LEVEL_REMOTE_KEYS = {"loadlevel","loadsub","teleport","sublevel","warp","goto","resurrection","revive","checkpoint","jump","setlevel","changemap","newmap","level"}
+
+local function findLevelRemotes()
+	local list = {}
+	local ok, desc = pcall(function() return game:GetDescendants() end)
+	if not ok or not desc then return list end
+	local seen = 0
+	for _, obj in ipairs(desc) do
+		seen += 1
+		if seen > 200000 then break end
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+			local n = obj.Name:lower()
+			for _, k in ipairs(LEVEL_REMOTE_KEYS) do
+				if n:find(k) then table.insert(list, obj); break end
+			end
+		end
+	end
+	return list
+end
+
+local function argsToString(args)
+	local s = {}
+	for i, v in ipairs(args) do s[i] = tostring(v) end
+	return table.concat(s, ",")
+end
+
+local function fireLevelRemote(rem, levelStr)
+	local num = tonumber(levelStr)
+	local argsList = {}
+	if num then
+		table.insert(argsList, {num})
+		table.insert(argsList, {num, true})
+		table.insert(argsList, {num, false})
+	end
+	table.insert(argsList, {levelStr})
+	table.insert(argsList, {levelStr, true})
+	table.insert(argsList, {tostring(num or levelStr) .. "_1"})
+
+	for _, args in ipairs(argsList) do
+		if rem:IsA("RemoteEvent") then
+			local ok, err = pcall(function() rem:FireServer(unpack(args)) end)
+			print(string.format("[LEVEL] FireServer %s args=(%s) ok=%s err=%s",
+				rem:GetFullName(), argsToString(args), tostring(ok), tostring(err)))
+			if ok then return true end
+		else
+			local ok, res = pcall(function() return rem:InvokeServer(unpack(args)) end)
+			print(string.format("[LEVEL] InvokeServer %s args=(%s) => %s ok=%s",
+				rem:GetFullName(), argsToString(args), tostring(res), tostring(ok)))
+			if ok then return true end
+		end
+	end
+	return false
+end
+
+local function findPreloadedLevelMap(levelStr)
+	local lower = tostring(levelStr):lower()
+	local sources = {Workspace}
+	local rs = game:FindFirstChild("ReplicatedStorage")
+	if rs then table.insert(sources, rs) end
+	local rf = game:FindFirstChild("ReplicatedFirst")
+	if rf then table.insert(sources, rf) end
+
+	for _, src in ipairs(sources) do
+		local ok, desc = pcall(function() return src:GetDescendants() end)
+		if ok and desc then
+			for _, obj in ipairs(desc) do
+				if obj:IsA("Model") then
+					local n = obj.Name:lower()
+					if n:find("sublevel") or n:find("level") or n:find("map") or n:find("scene") then
+						if n == lower or n:find(lower .. "$") or n:find("_" .. lower)
+						   or n:find(lower .. "_") or n:find(" " .. lower) or n:find(lower .. " ") then
+							return obj
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function tryTeleportToLevel(levelStr)
+	levelStr = tostring(levelStr or ""):gsub("%s+", "")
+	if levelStr == "" then say("empty level"); return end
+	say("teleporting to " .. levelStr .. "...")
+
+	local preloaded = findPreloadedLevelMap(levelStr)
+	if preloaded then
+		local target = preloaded.PrimaryPart or preloaded:FindFirstChildWhichIsA("BasePart", true)
+		if target then
+			local offset = Vector3.new(0, math.max(4, target.Size.Y / 2 + 3), 0)
+			snapTo(target.CFrame + offset)
+			say("teleported to preloaded " .. preloaded.Name, ACCENT)
+			return
+		end
+	end
+
+	local remotes = findLevelRemotes()
+	if #remotes > 0 then
+		print("[LEVEL] Found " .. #remotes .. " candidate remotes:")
+		for _, r in ipairs(remotes) do
+			print("[LEVEL]   " .. r:GetFullName() .. " [" .. r.ClassName .. "]")
+		end
+		for _, r in ipairs(remotes) do
+			fireLevelRemote(r, levelStr)
+		end
+		say("fired " .. #remotes .. " remotes — check console", ACCENT)
+		return
+	end
+
+	say("no preloaded map / remote found", Color3.fromRGB(232, 100, 100))
+	print("[LEVEL] Tried preloaded model and remotes for level " .. levelStr .. " — nothing matched.")
+end
+
+local LEVEL_HOOKED = {}
+local function hookAllLevelRemotes()
+	local remotes = findLevelRemotes()
+	local hooked = 0
+	for _, rem in ipairs(remotes) do
+		if not LEVEL_HOOKED[rem] then
+			LEVEL_HOOKED[rem] = true
+			hooked += 1
+			if rem:IsA("RemoteEvent") then
+				local orig = rem.FireServer
+				rem.FireServer = function(self, ...)
+					print("[LEVEL-HOOK] FireServer", rem:GetFullName(), ...)
+					return orig(self, ...)
+				end
+			elseif rem:IsA("RemoteFunction") then
+				local orig = rem.InvokeServer
+				rem.InvokeServer = function(self, ...)
+					local r = orig(self, ...)
+					print("[LEVEL-HOOK] InvokeServer", rem:GetFullName(), ..., "=>", r)
+					return r
+				end
+			end
+		end
+	end
+	print("[LEVEL] Hooked " .. hooked .. " new remotes (total " .. #remotes .. ")")
+	return hooked
+end
+
+local function hookResurrectionGem()
+	local found = false
+	local containers = {LP:FindFirstChild("Backpack"), LP.Character}
+	for _, cont in ipairs(containers) do
+		if cont then
+			for _, item in ipairs(cont:GetChildren()) do
+				if item:IsA("Tool") then
+					local n = item.Name:lower()
+					if n:find("resurrection") or n:find("gem") or n:find("revive") then
+						found = true
+						print("[LEVEL] Found gem: " .. item:GetFullName())
+						for _, d in ipairs(item:GetDescendants()) do
+							if not LEVEL_HOOKED[d] then
+								if d:IsA("RemoteEvent") then
+									LEVEL_HOOKED[d] = true
+									local orig = d.FireServer
+									d.FireServer = function(self, ...)
+										print("[GEM-HOOK] FireServer", d:GetFullName(), ...)
+										return orig(self, ...)
+									end
+									print("[LEVEL]   Hooked RemoteEvent: " .. d:GetFullName())
+								elseif d:IsA("RemoteFunction") then
+									LEVEL_HOOKED[d] = true
+									local orig = d.InvokeServer
+									d.InvokeServer = function(self, ...)
+										local r = orig(self, ...)
+										print("[GEM-HOOK] InvokeServer", d:GetFullName(), ..., "=>", r)
+										return r
+									end
+									print("[LEVEL]   Hooked RemoteFunction: " .. d:GetFullName())
+								end
+							end
+						end
+						if getconnections then
+							pcall(function()
+								for _, conn in ipairs(getconnections(item.Activated)) do
+									local old = conn.Function
+									conn.Function = function(...)
+										print("[GEM-HOOK] Tool.Activated: " .. item:GetFullName())
+										return old(...)
+									end
+								end
+								print("[LEVEL]   Hooked Tool.Activated via getconnections")
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+	if not found then print("[LEVEL] No resurrection gem in inventory") end
+	return found
+end
+
+local function scanLevelRemotes()
+	print("[LEVEL] ================ SCAN ================")
+	print("[LEVEL] Current sublevel: " .. detectCurrentSublevel())
+
+	local remotes = findLevelRemotes()
+	print("[LEVEL] Found " .. #remotes .. " candidate remotes:")
+	for _, r in ipairs(remotes) do
+		print("[LEVEL]   " .. r:GetFullName() .. " [" .. r.ClassName .. "]")
+	end
+
+	hookAllLevelRemotes()
+	hookResurrectionGem()
+
+	print("[LEVEL] Scanning for discovery/progress values...")
+	local ok, desc = pcall(function() return game:GetDescendants() end)
+	if ok and desc then
+		local seen = 0
+		for _, d in ipairs(desc) do
+			seen += 1
+			if seen > 200000 then break end
+			if d:IsA("ValueBase") then
+				local n = d.Name:lower()
+				if n:find("discover") or n:find("unlock") or n:find("visit")
+				   or n:find("complet") or n:find("progress") or n:find("level") or n:find("sublevel") then
+					print("[LEVEL]   " .. d:GetFullName() .. " [" .. d.ClassName .. "] = " .. tostring(d.Value))
+				end
+			end
+		end
+	end
+
+	for _, attr in ipairs({"Sublevel","Level","SubLevel","CurrentLevel","CurrentSublevel","Discovered","Progress","MaxLevel","HighestLevel"}) do
+		local v = LP:GetAttribute(attr)
+		if v ~= nil then print("[LEVEL] Player attr " .. attr .. " = " .. tostring(v)) end
+	end
+
+	local pGui = LP:FindFirstChild("PlayerGui")
+	if pGui then
+		local statsGui = pGui:FindFirstChild("StatsGui")
+		if statsGui then
+			print("[LEVEL] StatsGui contents:")
+			for _, d in ipairs(statsGui:GetDescendants()) do
+				if d:IsA("ValueBase") then
+					print("[LEVEL]   " .. d.ClassName .. " " .. d.Name .. " = " .. tostring(d.Value))
+				elseif d:IsA("TextLabel") then
+					print("[LEVEL]   text " .. d.Name .. " = " .. tostring(d.Text))
+				end
+			end
+		else
+			print("[LEVEL] StatsGui not found in PlayerGui")
+		end
+	end
+
+	print("[LEVEL] ================ DONE ================")
+end
+
+-- ============================================================
 -- Sword / Boss helpers
 -- ============================================================
 
@@ -202,9 +482,7 @@ local function findSwordHitPart(sword)
 	for _, p in ipairs(sword:GetDescendants()) do
 		if p:IsA("BasePart") then
 			local n = p.Name:lower()
-			if n:find("hitbox") or n:find("damage") or n:find("dmg") or n:find("touched") then
-				return p
-			end
+			if n:find("hitbox") or n:find("damage") or n:find("dmg") or n:find("touched") then return p end
 		end
 	end
 	for _, p in ipairs(sword:GetDescendants()) do
@@ -489,7 +767,7 @@ local buildOk, buildErr = pcall(function()
 	local ver = Instance.new("TextLabel")
 	ver.Position = UDim2.fromOffset(108, 14); ver.Size = UDim2.fromOffset(50, 16)
 	ver.BackgroundTransparency = 1; ver.Font = Enum.Font.Gotham; ver.TextSize = 10
-	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.12.0"; ver.Parent = headerBar
+	ver.TextColor3 = TEXT_MUTED; ver.Text = "v0.13.0"; ver.Parent = headerBar
 
 	local close = Instance.new("TextButton")
 	close.AnchorPoint = Vector2.new(1, 0.5); close.Position = UDim2.new(1, -10, 0.5, 0)
@@ -506,7 +784,7 @@ local buildOk, buildErr = pcall(function()
 	strip.BackgroundColor3 = BG_SOFT; strip.BorderSizePixel = 0; strip.Parent = panel
 	Instance.new("UICorner", strip).CornerRadius = UDim.new(0, 9)
 
-	local tabNames = {"MAIN", "VIS", "AUTO", "TOOLS"}
+	local tabNames = {"MAIN", "VIS", "AUTO", "LEVEL", "TOOLS"}
 	local tabCount = #tabNames
 
 	local tabPill = Instance.new("Frame")
@@ -570,7 +848,7 @@ local buildOk, buildErr = pcall(function()
 		local tab = Instance.new("TextButton")
 		tab.Position = UDim2.new((i - 1) / tabCount, 0, 0, 0)
 		tab.Size = UDim2.new(1 / tabCount, 0, 1, 0)
-		tab.BackgroundTransparency = 1; tab.Font = Enum.Font.GothamBold; tab.TextSize = 11
+		tab.BackgroundTransparency = 1; tab.Font = Enum.Font.GothamBold; tab.TextSize = 10
 		tab.TextColor3 = TEXT_DIM; tab.Text = name; tab.ZIndex = 2; tab.Parent = strip
 		R.tabs[i] = tab
 		tab.Activated:Connect(function() selectTab(i) end)
@@ -631,9 +909,7 @@ local buildOk, buildErr = pcall(function()
 			local knobCol = on and Color3.fromRGB(230, 255, 240) or Color3.fromRGB(150, 158, 172)
 			local trackCol = on and onCol or BG_CHIP_OFF
 			if instant then
-				track.BackgroundColor3 = trackCol
-				knob.Position = knobPos
-				knob.BackgroundColor3 = knobCol
+				track.BackgroundColor3 = trackCol; knob.Position = knobPos; knob.BackgroundColor3 = knobCol
 			else
 				tween(track, {BackgroundColor3 = trackCol}, 0.16)
 				tween(knob, {Position = knobPos, BackgroundColor3 = knobCol}, 0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
@@ -758,7 +1034,7 @@ local buildOk, buildErr = pcall(function()
 		R.filterRow[key] = row; R.filterPaint[key] = paint; paint(true, true)
 	end
 
-	-- AUTO (no walkspeed modifications)
+	-- AUTO
 	local noclipRow, paintNoclip = switchRow(R.pages[3], "Noclip", 4)
 	local interactRow, paintInteract = switchRow(R.pages[3], "Auto Interact", 38)
 	local hasteRow, paintHaste = switchRow(R.pages[3], "Auto Haste (Smiler near)", 72)
@@ -770,9 +1046,7 @@ local buildOk, buildErr = pcall(function()
 	local reachRow, paintReach = switchRow(R.pages[3], "Manual Sword Reach", 328)
 	sliderRow(R.pages[3], "Extra Blade Length", 362, 0, 200, 20, function(v)
 		SWORD_REACH.extraStuds = v
-		if SWORD_REACH.enabled and applyReachToAllSwords then
-			pcall(applyReachToAllSwords)
-		end
+		if SWORD_REACH.enabled and applyReachToAllSwords then pcall(applyReachToAllSwords) end
 	end, " st")
 	R.noclipRow = noclipRow; R.paintNoclip = paintNoclip
 	R.interactRow = interactRow; R.paintInteract = paintInteract
@@ -788,13 +1062,109 @@ local buildOk, buildErr = pcall(function()
 	hintAuto.Text = "No WalkSpeed mods. Noclip disables collision on your character parts. Auto Haste uses vending items only when a smiler is near."
 	hintAuto.Parent = R.pages[3]
 
-	-- TOOLS
+	-- LEVEL (new, page 4)
+	local levelPage = R.pages[4]
+
+	local curLbl = Instance.new("TextLabel")
+	curLbl.Position = UDim2.fromOffset(14, 6)
+	curLbl.Size = UDim2.new(1, -28, 0, 18)
+	curLbl.BackgroundTransparency = 1
+	curLbl.Font = Enum.Font.GothamBold
+	curLbl.TextSize = 11
+	curLbl.TextXAlignment = Enum.TextXAlignment.Left
+	curLbl.TextColor3 = TEXT_BRIGHT
+	curLbl.Text = "Current sublevel: ?"
+	curLbl.Parent = levelPage
+	R.levelCurrentLabel = curLbl
+
+	local modeBtn = Instance.new("TextButton")
+	modeBtn.Position = UDim2.fromOffset(14, 26)
+	modeBtn.Size = UDim2.new(1, -28, 0, 26)
+	modeBtn.BackgroundColor3 = BG_ROW
+	modeBtn.BorderSizePixel = 0
+	modeBtn.Font = Enum.Font.GothamBold
+	modeBtn.TextSize = 10
+	modeBtn.TextColor3 = TEXT_BRIGHT
+	modeBtn.Text = "MODE: MAIN  (tap to switch)"
+	modeBtn.AutoButtonColor = false
+	modeBtn.Parent = levelPage
+	Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 7)
+	R.levelModeBtn = modeBtn
+	table.insert(R.buttons, modeBtn)
+
+	local gridFrame = Instance.new("Frame")
+	gridFrame.Position = UDim2.fromOffset(14, 58)
+	gridFrame.Size = UDim2.new(1, -28, 0, 460)
+	gridFrame.BackgroundTransparency = 1
+	gridFrame.Parent = levelPage
+	R.levelGrid = gridFrame
+
+	local levelInput = Instance.new("TextBox")
+	levelInput.Position = UDim2.fromOffset(14, 524)
+	levelInput.Size = UDim2.new(1, -84, 0, 32)
+	levelInput.BackgroundColor3 = BG_ROW
+	levelInput.BorderSizePixel = 0
+	levelInput.Font = Enum.Font.Code
+	levelInput.TextSize = 13
+	levelInput.TextColor3 = TEXT_BRIGHT
+	levelInput.PlaceholderText = "level # or 12A"
+	levelInput.Text = ""
+	levelInput.ClearTextOnFocus = false
+	levelInput.Parent = levelPage
+	Instance.new("UICorner", levelInput).CornerRadius = UDim.new(0, 8)
+	R.levelInput = levelInput
+
+	local levelGo = Instance.new("TextButton")
+	levelGo.Position = UDim2.new(1, -64, 0, 524)
+	levelGo.Size = UDim2.fromOffset(50, 32)
+	levelGo.BackgroundColor3 = ACCENT_DIM
+	levelGo.BorderSizePixel = 0
+	levelGo.Font = Enum.Font.GothamBold
+	levelGo.TextSize = 11
+	levelGo.TextColor3 = TEXT_BRIGHT
+	levelGo.Text = "GO"
+	levelGo.AutoButtonColor = false
+	levelGo.Parent = levelPage
+	Instance.new("UICorner", levelGo).CornerRadius = UDim.new(0, 8)
+	R.levelGo = levelGo
+	table.insert(R.buttons, levelGo)
+
+	local levelScan = Instance.new("TextButton")
+	levelScan.Position = UDim2.fromOffset(14, 562)
+	levelScan.Size = UDim2.new(1, -28, 0, 32)
+	levelScan.BackgroundColor3 = Color3.fromRGB(60, 80, 120)
+	levelScan.BorderSizePixel = 0
+	levelScan.Font = Enum.Font.GothamBold
+	levelScan.TextSize = 11
+	levelScan.TextColor3 = TEXT_BRIGHT
+	levelScan.Text = "SCAN REMOTES / HOOK GEM"
+	levelScan.AutoButtonColor = false
+	levelScan.Parent = levelPage
+	Instance.new("UICorner", levelScan).CornerRadius = UDim.new(0, 8)
+	R.levelScan = levelScan
+	table.insert(R.buttons, levelScan)
+
+	local levelHint = Instance.new("TextLabel")
+	levelHint.Position = UDim2.fromOffset(18, 600)
+	levelHint.Size = UDim2.new(1, -36, 0, 60)
+	levelHint.BackgroundTransparency = 1
+	levelHint.Font = Enum.Font.Gotham
+	levelHint.TextSize = 10
+	levelHint.TextWrapped = true
+	levelHint.TextYAlignment = Enum.TextYAlignment.Top
+	levelHint.TextColor3 = TEXT_MUTED
+	levelHint.Text = "Tap SCAN first — it hooks level remotes and the resurrection gem. Then use the gem once to see the exact call in console. GO works on any level, even undiscovered."
+	levelHint.Parent = levelPage
+
+	-- TOOLS (page 5 now)
+	local toolsPage = R.pages[5]
+
 	local codeBox = Instance.new("TextBox")
 	codeBox.Position = UDim2.fromOffset(14, 6); codeBox.Size = UDim2.new(1, -28, 0, 36)
 	codeBox.BackgroundColor3 = BG_ROW; codeBox.BorderSizePixel = 0
 	codeBox.Font = Enum.Font.Code; codeBox.TextSize = 16; codeBox.TextColor3 = TEXT_BRIGHT
 	codeBox.PlaceholderText = "code"; codeBox.Text = CODES[1]; codeBox.ClearTextOnFocus = false
-	codeBox.Parent = R.pages[4]
+	codeBox.Parent = toolsPage
 	Instance.new("UICorner", codeBox).CornerRadius = UDim.new(0, 9)
 	R.codeBox = codeBox
 
@@ -804,7 +1174,7 @@ local buildOk, buildErr = pcall(function()
 		preset.Size = UDim2.new(0.5, -19, 0, 22); preset.BackgroundColor3 = BG_ROW
 		preset.BorderSizePixel = 0; preset.Font = Enum.Font.Code; preset.TextSize = 12
 		preset.TextColor3 = Color3.fromRGB(180, 210, 240); preset.Text = code
-		preset.AutoButtonColor = false; preset.Parent = R.pages[4]
+		preset.AutoButtonColor = false; preset.Parent = toolsPage
 		Instance.new("UICorner", preset).CornerRadius = UDim.new(0, 7)
 		preset.Activated:Connect(function() codeBox.Text = code end)
 		table.insert(R.buttons, preset)
@@ -814,7 +1184,7 @@ local buildOk, buildErr = pcall(function()
 	solveBtn.Position = UDim2.fromOffset(14, 74); solveBtn.Size = UDim2.new(1, -28, 0, 38)
 	solveBtn.BackgroundColor3 = Color3.fromRGB(90, 58, 165); solveBtn.BorderSizePixel = 0
 	solveBtn.Font = Enum.Font.GothamBold; solveBtn.TextSize = 12; solveBtn.TextColor3 = TEXT_BRIGHT
-	solveBtn.Text = "RUN SOLVER"; solveBtn.AutoButtonColor = false; solveBtn.Parent = R.pages[4]
+	solveBtn.Text = "RUN SOLVER"; solveBtn.AutoButtonColor = false; solveBtn.Parent = toolsPage
 	Instance.new("UICorner", solveBtn).CornerRadius = UDim.new(0, 9)
 	R.solve = solveBtn
 	table.insert(R.buttons, solveBtn)
@@ -823,7 +1193,7 @@ local buildOk, buildErr = pcall(function()
 	farmBtn.Position = UDim2.fromOffset(14, 118); farmBtn.Size = UDim2.new(1, -28, 0, 38)
 	farmBtn.BackgroundColor3 = Color3.fromRGB(150, 110, 40); farmBtn.BorderSizePixel = 0
 	farmBtn.Font = Enum.Font.GothamBold; farmBtn.TextSize = 12; farmBtn.TextColor3 = TEXT_BRIGHT
-	farmBtn.Text = "AUTO FARM ICHOR"; farmBtn.AutoButtonColor = false; farmBtn.Parent = R.pages[4]
+	farmBtn.Text = "AUTO FARM ICHOR"; farmBtn.AutoButtonColor = false; farmBtn.Parent = toolsPage
 	Instance.new("UICorner", farmBtn).CornerRadius = UDim.new(0, 9)
 	R.farm = farmBtn
 	table.insert(R.buttons, farmBtn)
@@ -832,7 +1202,7 @@ local buildOk, buildErr = pcall(function()
 	dumpBtn.Position = UDim2.fromOffset(14, 162); dumpBtn.Size = UDim2.new(1, -28, 0, 32)
 	dumpBtn.BackgroundColor3 = Color3.fromRGB(45, 70, 110); dumpBtn.BorderSizePixel = 0
 	dumpBtn.Font = Enum.Font.GothamBold; dumpBtn.TextSize = 11; dumpBtn.TextColor3 = TEXT_BRIGHT
-	dumpBtn.Text = "DEBUG DUMP (ESP)"; dumpBtn.AutoButtonColor = false; dumpBtn.Parent = R.pages[4]
+	dumpBtn.Text = "DEBUG DUMP (ESP)"; dumpBtn.AutoButtonColor = false; dumpBtn.Parent = toolsPage
 	Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 8)
 	R.dump = dumpBtn
 	table.insert(R.buttons, dumpBtn)
@@ -841,7 +1211,7 @@ local buildOk, buildErr = pcall(function()
 	inspectBtn.Position = UDim2.fromOffset(14, 198); inspectBtn.Size = UDim2.new(1, -28, 0, 34)
 	inspectBtn.BackgroundColor3 = Color3.fromRGB(110, 60, 140); inspectBtn.BorderSizePixel = 0
 	inspectBtn.Font = Enum.Font.GothamBold; inspectBtn.TextSize = 11; inspectBtn.TextColor3 = TEXT_BRIGHT
-	inspectBtn.Text = "PUZZLE / LEVER SCANNER"; inspectBtn.AutoButtonColor = false; inspectBtn.Parent = R.pages[4]
+	inspectBtn.Text = "PUZZLE / LEVER SCANNER"; inspectBtn.AutoButtonColor = false; inspectBtn.Parent = toolsPage
 	Instance.new("UICorner", inspectBtn).CornerRadius = UDim.new(0, 8)
 	R.inspect = inspectBtn
 	table.insert(R.buttons, inspectBtn)
@@ -851,7 +1221,7 @@ local buildOk, buildErr = pcall(function()
 	hint2.BackgroundTransparency = 1; hint2.Font = Enum.Font.Gotham; hint2.TextSize = 10
 	hint2.TextWrapped = true; hint2.TextYAlignment = Enum.TextYAlignment.Top; hint2.TextColor3 = TEXT_MUTED
 	hint2.Text = "DEBUG DUMP prints tagged ESP entries. PUZZLE SCANNER searches nearby levers, models, ReplicatedStorage, remotes, clues, and scripts for the answer."
-	hint2.Parent = R.pages[4]
+	hint2.Parent = toolsPage
 
 	-- Footer
 	local divider = Instance.new("Frame")
@@ -882,6 +1252,79 @@ local buildOk, buildErr = pcall(function()
 	R.reset = reset
 	table.insert(R.buttons, reset)
 
+	-- Level grid renderer
+	local levelMode = "main"
+	local function renderGrid()
+		for _, c in ipairs(gridFrame:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		if levelMode == "main" then
+			modeBtn.Text = "MODE: MAIN  (tap to switch)"
+			for i = 1, 40 do
+				local row = math.floor((i - 1) / 4)
+				local col = (i - 1) % 4
+				local b = Instance.new("TextButton")
+				b.Position = UDim2.new(col / 4, 0, 0, row * 46)
+				b.Size = UDim2.new(1 / 4, -8, 0, 38)
+				b.BackgroundColor3 = BG_ROW
+				b.BorderSizePixel = 0
+				b.Font = Enum.Font.GothamBold
+				b.TextSize = 13
+				b.TextColor3 = TEXT_BRIGHT
+				b.Text = tostring(i)
+				b.AutoButtonColor = false
+				b.Parent = gridFrame
+				Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+				local lvlStr = tostring(i)
+				b.Activated:Connect(function() tryTeleportToLevel(lvlStr) end)
+			end
+		else
+			modeBtn.Text = "MODE: SUB-SUB  (tap to switch)"
+			for i = 1, 20 do
+				for j, suffix in ipairs({"A", "B"}) do
+					local idx = (i - 1) * 2 + (j - 1)
+					local row = math.floor(idx / 4)
+					local col = idx % 4
+					local b = Instance.new("TextButton")
+					b.Position = UDim2.new(col / 4, 0, 0, row * 46)
+					b.Size = UDim2.new(1 / 4, -8, 0, 38)
+					b.BackgroundColor3 = BG_ROW
+					b.BorderSizePixel = 0
+					b.Font = Enum.Font.GothamBold
+					b.TextSize = 13
+					b.TextColor3 = TEXT_BRIGHT
+					b.Text = tostring(i) .. suffix
+					b.AutoButtonColor = false
+					b.Parent = gridFrame
+					Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+					local lvlStr = tostring(i) .. suffix
+					b.Activated:Connect(function() tryTeleportToLevel(lvlStr) end)
+				end
+			end
+		end
+	end
+	R.renderLevelGrid = renderGrid
+
+	modeBtn.Activated:Connect(function()
+		levelMode = (levelMode == "main") and "subsub" or "main"
+		renderGrid()
+	end)
+
+	levelGo.Activated:Connect(function()
+		local txt = levelInput.Text or ""
+		if txt ~= "" then tryTeleportToLevel(txt) end
+	end)
+
+	levelScan.Activated:Connect(function()
+		say("scanning level remotes...")
+		task.spawn(function()
+			pcall(scanLevelRemotes)
+			say("scan printed to console", ACCENT)
+		end)
+	end)
+
+	renderGrid()
+
 	selectTab(1, true)
 	R.paintEsp = paintEsp; R.espRow = espRow
 	R.paintFB = paintFB; R.fullbrightRow = fullbrightRow
@@ -910,9 +1353,7 @@ local function clampFabPos()
 	if not fab then return end
 	local vp = getViewport()
 	local size = fab.AbsoluteSize
-	if (not size or size.X < 1) or (fabScale and fabScale.Scale < 0.5) then
-		size = Vector2.new(52, 52)
-	end
+	if (not size or size.X < 1) or (fabScale and fabScale.Scale < 0.5) then size = Vector2.new(52, 52) end
 	local pos = fab.Position
 	local absX = pos.X.Scale * vp.X + pos.X.Offset
 	local absY = pos.Y.Scale * vp.Y + pos.Y.Offset
@@ -939,10 +1380,7 @@ local function resizeUI()
 	clampPanel(); clampFabPos()
 end
 
--- ============================================================
--- ESP
--- ============================================================
-
+-- ESP (same as v0.12.0)
 local CATS = R.CATS or {}
 local VISIBLE = {}
 for k in pairs(CATS) do VISIBLE[k] = true end
@@ -989,9 +1427,7 @@ local function getHostileHumanoidModel(obj)
 			if hum and hum.Health > 0 then
 				local n = anc.Name:lower()
 				if matches(SMILER_RULES, n) then return anc end
-				if not n:find("npc") and not n:find("dummy") and not n:find("friendly") then
-					return anc
-				end
+				if not n:find("npc") and not n:find("dummy") and not n:find("friendly") then return anc end
 			end
 		end
 		anc = anc.Parent
@@ -999,9 +1435,7 @@ local function getHostileHumanoidModel(obj)
 	return nil
 end
 
-local function getSmilerAncestorModel(part)
-	return getHostileHumanoidModel(part)
-end
+local function getSmilerAncestorModel(part) return getHostileHumanoidModel(part) end
 
 local function getExitAncestor(part)
 	local anc = part.Parent
@@ -1018,10 +1452,7 @@ local function classify(part)
 	local own = part.Name:lower()
 	local isModel = part:IsA("Model"); local isPart = part:IsA("BasePart")
 	if isModel and isContainerModel(part) then return nil end
-
-	-- Hostile humanoid models always win (fixes smilers being tagged as walls)
 	if getHostileHumanoidModel(part) then return "smiler" end
-
 	local chain = {}; local anc = part
 	for _ = 1, 10 do
 		if not anc.Parent or anc == Workspace then break end
@@ -1113,8 +1544,6 @@ end
 local function tagPart(part, cat)
 	if ESP.tagged[part] or not part.Parent or not VISIBLE[cat] then return end
 	local info = CATS[cat]; if not info then return end
-
-	-- Never tag as wall if inside hostile humanoid
 	if cat == "wall" and getHostileHumanoidModel(part) then return end
 
 	if cat == "prompt" then
@@ -1356,7 +1785,7 @@ for key, row in pairs(R.filterRow or {}) do
 	row.Activated:Connect(function() toggleCategory(key) end)
 end
 
--- Tracers
+-- Tracers, features etc. (same as v0.12.0)
 local TRACERS = {on = false, lines = {}, running = false}
 local HAS_DRAWING = false
 do
@@ -1431,7 +1860,7 @@ local function setTracers(on)
 	end
 end
 
--- Feature systems: smilers, auto-interact, X-ray, POV, vending, noclip
+-- Smiler scan, auto-interact, X-ray, POV, vending, noclip
 local SMILER_TRACK = {parts = {}}
 local function scanSmilers()
 	local found = {}; local ok, desc = pcall(function() return Workspace:GetDescendants() end)
@@ -1520,7 +1949,6 @@ task.spawn(function()
 	end
 end)
 
--- Fake Wall X-Ray
 local XRAY = {on = false, tagged = {}, running = false}
 local XRAY_RULES = {"fake","inverted","ghost","nocollide","noclip","hidden","frown","mirror","secret","passage"}
 
@@ -1601,7 +2029,6 @@ local function setFakeWallXray(on)
 	end
 end
 
--- Third Person POV
 local TPOV = {old = nil}
 local function applyThirdPerson()
 	pcall(function()
@@ -1641,7 +2068,7 @@ task.spawn(function()
 	end
 end)
 
--- Auto Vending (items only — no direct WalkSpeed changes)
+-- Auto Vending
 local HASTE_ITEM_RULES = {"haste","speed","sprint","energy","boost","cola","soda","drink","coffee","espresso"}
 local HEAL_ITEM_RULES = {"heal","health","med","medkit","bandage","soda","drink","potion","regen","healthkit","firstaid","apple"}
 local ITEM_AUTO = {last = {haste = 0, heal = 0}, cooldown = 2.5}
@@ -1740,30 +2167,21 @@ task.spawn(function()
 	end
 end)
 
--- ============================================================
--- NOCLIP
--- ============================================================
-
+-- Noclip
 local function applyNoclip()
 	local char = LP.Character
 	if not char then return end
 	for _, d in ipairs(char:GetDescendants()) do
 		if d:IsA("BasePart") then
-			if NOCLIP.saved[d] == nil then
-				NOCLIP.saved[d] = d.CanCollide
-			end
-			if d.CanCollide then
-				pcall(function() d.CanCollide = false end)
-			end
+			if NOCLIP.saved[d] == nil then NOCLIP.saved[d] = d.CanCollide end
+			if d.CanCollide then pcall(function() d.CanCollide = false end) end
 		end
 	end
 end
 
 local function restoreNoclip()
 	for part, orig in pairs(NOCLIP.saved) do
-		if part and part.Parent then
-			pcall(function() part.CanCollide = orig end)
-		end
+		if part and part.Parent then pcall(function() part.CanCollide = orig end) end
 	end
 	NOCLIP.saved = {}
 end
@@ -1775,12 +2193,8 @@ local function setNoclip(on)
 		if not NOCLIP.running then
 			NOCLIP.running = true
 			task.spawn(function()
-				while NOCLIP.on do
-					pcall(applyNoclip)
-					task.wait(0.15)
-				end
-				restoreNoclip()
-				NOCLIP.running = false
+				while NOCLIP.on do pcall(applyNoclip); task.wait(0.15) end
+				restoreNoclip(); NOCLIP.running = false
 			end)
 		end
 		pcall(applyNoclip)
@@ -1791,10 +2205,7 @@ local function setNoclip(on)
 	end
 end
 
--- ============================================================
--- HITBOX VIEWER
--- ============================================================
-
+-- Hitbox
 local HITBOX_LEGEND = {
 	boss = {Color3.fromRGB(255, 60, 60), "BOSS"},
 	smiler = {Color3.fromRGB(255, 100, 200), "SMILER"},
@@ -1854,9 +2265,7 @@ local function addHitboxBox(part, category)
 			box.Parent = adornFolder
 		end)
 	end
-	if box then
-		HITBOX.tagged[part] = {box = box, cat = category}
-	end
+	if box then HITBOX.tagged[part] = {box = box, cat = category} end
 end
 
 local function hitboxScan()
@@ -1864,8 +2273,7 @@ local function hitboxScan()
 	local seen = {}
 	local ok, desc = pcall(function() return Workspace:GetDescendants() end)
 	if not ok or not desc then return end
-	local root = getRoot()
-	local rootPos = root and root.Position or nil
+	local root = getRoot(); local rootPos = root and root.Position or nil
 
 	for _, obj in ipairs(desc) do
 		if obj:IsA("Model") then
@@ -1880,15 +2288,13 @@ local function hitboxScan()
 								or n == "upper torso" or n == "lower torso" or n:find("arm") or n:find("leg")
 							if isBody then
 								if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
-									addHitboxBox(p, cat)
-									seen[p] = true
+									addHitboxBox(p, cat); seen[p] = true
 								end
 							elseif (p.Transparency > 0.9 or p.CanCollide == false) and p.Size.Magnitude > 1 then
 								local pn = p.Name:lower()
 								if pn:find("hitbox") or pn:find("hurtbox") or pn:find("hit") or pn:find("box") then
 									if not rootPos or (p.Position - rootPos).Magnitude <= 500 then
-										addHitboxBox(p, "custom")
-										seen[p] = true
+										addHitboxBox(p, "custom"); seen[p] = true
 									end
 								end
 							end
@@ -1904,8 +2310,7 @@ local function hitboxScan()
 			local n = obj.Name:lower()
 			if n:find("hitbox") or n:find("hurtbox") then
 				if not rootPos or (obj.Position - rootPos).Magnitude <= 500 then
-					addHitboxBox(obj, "custom")
-					seen[obj] = true
+					addHitboxBox(obj, "custom"); seen[obj] = true
 				end
 			end
 		end
@@ -1914,10 +2319,7 @@ local function hitboxScan()
 	local sword = getSwordCached()
 	if sword then
 		local blade = getSwordBlade(sword)
-		if blade then
-			addHitboxBox(blade, "sword")
-			seen[blade] = true
-		end
+		if blade then addHitboxBox(blade, "sword"); seen[blade] = true end
 	end
 
 	local dead = {}
@@ -1936,26 +2338,18 @@ local function setHitboxViewer(on)
 		if not HITBOX.running then
 			HITBOX.running = true
 			task.spawn(function()
-				while HITBOX.on do
-					pcall(hitboxScan)
-					task.wait(0.8)
-				end
-				clearHitboxes()
-				HITBOX.running = false
+				while HITBOX.on do pcall(hitboxScan); task.wait(0.8) end
+				clearHitboxes(); HITBOX.running = false
 			end)
 		end
 		task.spawn(hitboxScan)
 		say("hitbox viewer on", Color3.fromRGB(100, 220, 255))
 	else
-		clearHitboxes()
-		say("hitbox viewer off")
+		clearHitboxes(); say("hitbox viewer off")
 	end
 end
 
--- ============================================================
--- MANUAL SWORD REACH
--- ============================================================
-
+-- Sword reach
 local function findLongestAxis(size)
 	local len, axis = size.X, 1
 	if size.Y > len then len, axis = size.Y, 2 end
@@ -1974,14 +2368,10 @@ local function applyReachToSword(sword)
 	if not sword then return end
 	local hitPart = findSwordHitPart(sword)
 	if not hitPart then return end
-	if not SWORD_REACH.saved[hitPart] then
-		SWORD_REACH.saved[hitPart] = {originalSize = hitPart.Size}
-	end
+	if not SWORD_REACH.saved[hitPart] then SWORD_REACH.saved[hitPart] = {originalSize = hitPart.Size} end
 	local orig = SWORD_REACH.saved[hitPart].originalSize
 	local newSize = addStudsAlongLongestAxis(orig, SWORD_REACH.extraStuds)
-	if hitPart.Size ~= newSize then
-		pcall(function() hitPart.Size = newSize end)
-	end
+	if hitPart.Size ~= newSize then pcall(function() hitPart.Size = newSize end) end
 end
 
 applyReachToAllSwords = function()
@@ -1990,9 +2380,7 @@ applyReachToAllSwords = function()
 	for _, cont in ipairs({char, bp}) do
 		if cont then
 			for _, obj in ipairs(cont:GetChildren()) do
-				if obj:IsA("Tool") and obj.Name:lower():find("sword") then
-					applyReachToSword(obj)
-				end
+				if obj:IsA("Tool") and obj.Name:lower():find("sword") then applyReachToSword(obj) end
 			end
 		end
 	end
@@ -2000,26 +2388,20 @@ end
 
 local function restoreReachAll()
 	for part, data in pairs(SWORD_REACH.saved) do
-		if part and part.Parent then
-			pcall(function() part.Size = data.originalSize end)
-		end
+		if part and part.Parent then pcall(function() part.Size = data.originalSize end) end
 	end
 	SWORD_REACH.saved = {}
 end
 
 local function cleanupReachSaved()
 	for part in pairs(SWORD_REACH.saved) do
-		if not part or not part.Parent then
-			SWORD_REACH.saved[part] = nil
-		end
+		if not part or not part.Parent then SWORD_REACH.saved[part] = nil end
 	end
 end
 
 local function swordReachLoop()
 	while SWORD_REACH.enabled do
-		pcall(applyReachToAllSwords)
-		pcall(cleanupReachSaved)
-		task.wait(0.25)
+		pcall(applyReachToAllSwords); pcall(cleanupReachSaved); task.wait(0.25)
 	end
 end
 
@@ -2029,36 +2411,23 @@ local function setSwordReach(on)
 	if on then
 		if not SWORD_REACH.running then
 			SWORD_REACH.running = true
-			task.spawn(function()
-				pcall(swordReachLoop)
-				SWORD_REACH.running = false
-			end)
+			task.spawn(function() pcall(swordReachLoop); SWORD_REACH.running = false end)
 		end
 		pcall(applyReachToAllSwords)
 		say("manual sword reach on (+" .. SWORD_REACH.extraStuds .. " st)", Color3.fromRGB(255, 210, 60))
 	else
-		restoreReachAll()
-		say("manual sword reach off")
+		restoreReachAll(); say("manual sword reach off")
 	end
 end
 
--- ============================================================
--- SMART AUTO-SWORD
--- ============================================================
-
+-- Auto-sword
 local function autoSwordStep()
-	local char = LP.Character
-	if not char then return end
+	local char = LP.Character; if not char then return end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not hum or hum.Health <= 0 or not root then return end
-
-	local boss = getBossCached()
-	if not boss then return end
-
-	local sword = getSwordCached()
-	if not sword then return end
-
+	local boss = getBossCached(); if not boss then return end
+	local sword = getSwordCached(); if not sword then return end
 	if sword.Parent ~= char then
 		pcall(function()
 			if hum:FindFirstChildOfClass("Tool") then hum:UnequipTools() end
@@ -2066,20 +2435,16 @@ local function autoSwordStep()
 		end)
 		task.wait(0.1)
 	end
-
 	if sword.Parent ~= char then return end
-
 	local blade = getSwordBlade(sword)
 	local bossCenter, bossSize = getBossBoundsCached(boss)
 	if not bossCenter or not bossSize then return end
-
 	local pad = AUTO_SWORD.pad
 	local bladeHalf = bladeHalfLength(blade)
 	local inRange = isInsideBounds(root.Position, bossCenter, bossSize, pad)
 	if not inRange and blade then
 		inRange = isInsideBounds(blade.Position, bossCenter, bossSize, pad + bladeHalf)
 	end
-
 	if inRange then
 		local now = os.clock()
 		if now - AUTO_SWORD.lastSwing >= AUTO_SWORD.minDelay and sword.Enabled then
@@ -2090,10 +2455,7 @@ local function autoSwordStep()
 end
 
 local function autoSwordLoop()
-	while AUTO_SWORD.enabled do
-		pcall(autoSwordStep)
-		task.wait(0.05)
-	end
+	while AUTO_SWORD.enabled do pcall(autoSwordStep); task.wait(0.05) end
 end
 
 local function setAutoSword(on)
@@ -2102,10 +2464,7 @@ local function setAutoSword(on)
 	if on then
 		if not AUTO_SWORD.running then
 			AUTO_SWORD.running = true
-			task.spawn(function()
-				pcall(autoSwordLoop)
-				AUTO_SWORD.running = false
-			end)
+			task.spawn(function() pcall(autoSwordLoop); AUTO_SWORD.running = false end)
 		end
 		say("smart auto-sword on", Color3.fromRGB(255, 210, 60))
 	else
@@ -2113,10 +2472,7 @@ local function setAutoSword(on)
 	end
 end
 
--- ============================================================
--- PATHFINDER
--- ============================================================
-
+-- Pathfinder
 local function getPathTarget()
 	local root = getRoot(); if not root then return nil end
 	local rp = root.Position
@@ -2230,10 +2586,7 @@ local function setPathfinder(on)
 							PATHFINDER.lastStart = root.Position
 							local ok = computePath(target)
 							if not ok then
-								PATHFINDER.waypoints = {
-									{Position = root.Position},
-									{Position = target.Position},
-								}
+								PATHFINDER.waypoints = {{Position = root.Position},{Position = target.Position}}
 							end
 						end
 					else
@@ -2273,7 +2626,7 @@ local function setFullbright(on)
 	end
 end
 
--- Keypad Solver
+-- Keypad solver
 local function findKeypadPart()
 	local root = getRoot(); local best, bestDist = nil, math.huge
 	for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -2384,16 +2737,12 @@ local function solveKeypad(code)
 	return false, "code entered, door unchanged"
 end
 
--- ============================================================
--- PUZZLE / LEVER STATIC INSPECTOR
--- ============================================================
-
+-- Puzzle inspector (same as v0.12.0)
 local INSPECT_KEYWORDS = {
 	"lever","switch","puzzle","combo","sequence","solve","answer","target",
 	"correct","solution","valve","crank","dial","keypad","code","button",
 	"submit","check","password","pin","digit","state","pressed"
 }
-
 local function hasInspectKeyword(name)
 	if not name then return false end
 	local n = tostring(name):lower()
@@ -2902,11 +3251,24 @@ end)
 LP.CharacterAdded:Connect(function()
 	task.wait(1.2)
 	if not busy then say("respawned - ready") end
-	if NOCLIP.on then
-		task.defer(function() pcall(applyNoclip) end)
-	end
+	if NOCLIP.on then task.defer(function() pcall(applyNoclip) end) end
 	if ESP.on then
 		task.defer(function() clearESP(); task.wait(0.5); pcall(espScan) end)
+	end
+end)
+
+task.spawn(function()
+	local lastSub = nil
+	while true do
+		task.wait(1)
+		if R.levelCurrentLabel then
+			local cur = detectCurrentSublevel()
+			if cur ~= lastSub then
+				lastSub = cur
+				R.levelCurrentLabel.Text = "Current sublevel: " .. cur
+				print("[LEVEL] Sublevel changed to: " .. cur)
+			end
+		end
 	end
 end)
 
@@ -2917,14 +3279,10 @@ task.spawn(function()
 		if gui and gui.Enabled ~= true then pcall(function() gui.Enabled = true end) end
 		if adornFolder and not adornFolder.Parent then pcall(function() adornFolder.Parent = uiParent end) end
 		if panel and panelOpen and not panelAnimating and not panel.Visible then
-			panel.Visible = true
-			panel.GroupTransparency = 0
+			panel.Visible = true; panel.GroupTransparency = 0
 		end
 		if fab and not panelOpen and not fabAnimating and not fab.Visible then
-			fab.Visible = true
-			fab.BackgroundTransparency = 0
-			fab.TextTransparency = 0
-			fabScale.Scale = 1
+			fab.Visible = true; fab.BackgroundTransparency = 0; fab.TextTransparency = 0; fabScale.Scale = 1
 		end
 		resizeUI()
 	end
@@ -2933,5 +3291,5 @@ end)
 resizeUI()
 setPanelOpen(true, true)
 
-print("[PM 6:06 Hub] v0.12.0 loaded | Parent: " .. parentName)
+print("[PM 6:06 Hub] v0.13.0 loaded | Parent: " .. parentName)
 say("loaded (" .. parentName .. ")", ACCENT)
