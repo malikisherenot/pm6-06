@@ -7,7 +7,7 @@ Mobile-friendly Roblox executor hub for PM 6:06. Single-file script with a dragg
 1. Run this in your executor:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/malikisherenot/pm6-06/refs/heads/main/pm.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/git-commits-ship/pm6-06/refs/heads/main/pm.lua"))()
 ```
 
    Or paste the contents of `pm.lua` directly.
@@ -28,17 +28,27 @@ Running the script again fully replaces the previous instance and restores every
 - **Tracers**: lines to ESP targets (needs an executor with the Drawing library).
 - **Fake Wall X-Ray**: outlines and fades fake or hidden walls.
 - **Third Person POV**
+- **Hitbox Viewer**: boxes for bosses, smilers, players, NPCs, custom hitboxes, and your sword blade.
+- **Pathfinder**: draws a path line to the nearest exit (needs Drawing).
 
 ### AUTO
-- **Auto-Flee**: raises WalkSpeed when a smiler is within range.
+- **Noclip**: disables collision on your own character parts.
 - **Auto Interact**: fires nearby prompts and click detectors, skipping keypads, code digits, and exits.
 - **Auto Haste**: uses a haste item or nearby vending prompt when a smiler is near.
 - **Auto Heal**: uses a heal item or nearby vending prompt below the chosen HP.
+- **Smart Auto-Sword**: swings when you or the blade are inside the boss bounds, with detect-pad and swing-delay sliders.
+- **Manual Sword Reach**: lengthens the blade hit part along its longest axis.
 - **Infinite Sprint**: finds stamina meters (attributes, values, and script tables) and holds them at their max. It never touches WalkSpeed.
+
+### LEVEL
+- **LOAD LIST**: calls `GetCheckpoints` and shows the real checkpoint names as buttons.
+- **SAFE SCAN**: passive scan plus a `__namecall` spy on MapService/ServerService remotes. Pick a checkpoint in the game's own menu and read `[LEVEL-SPY]` in the console. AdminEvents are never touched.
+- **GO**: sends the typed level to `SelectCheckpoint`.
 
 ### TOOLS
 - **Keypad solver**: walks to the nearest keypad, enters the code, and retries the preset codes if the door stays closed.
 - **Debug dump**: prints tagged ESP entries to the console.
+- **Puzzle / lever scanner**: prints nearby puzzle parts, values, clues, remotes and script hints.
 - **Sprint scan**: prints detected stamina meters and sprint-related remotes to the console.
 
 ## Executor requirements
@@ -48,6 +58,7 @@ Running the script again fully replaces the previous instance and restores every
 | Keypad solver, click interact | `fireclickdetector` |
 | Prompt interact | `fireproximityprompt` (falls back to a manual hold) |
 | Tracers | `Drawing` library |
+| Level spy | `hookmetamethod`, `getnamecallmethod` |
 | Hidden GUI parent | `gethui` or CoreGui access (falls back to PlayerGui) |
 
 ## Configuration
