@@ -18,7 +18,6 @@ if env.PM606_Cleanup then pcall(env.PM606_Cleanup) end
 
 alive = true
 local connections, cleanups = {}, {}
-gui, adornFolder
 
 function track(conn)
 	connections[#connections + 1] = conn
@@ -1815,7 +1814,6 @@ function setPathfinder(on)
 	say(on and "pathfinder on" or "pathfinder off", on and rgb(120, 255, 200) or nil)
 end
 
-renderLevelList
 
 local function dumpTable(value, depth, limit)
 	if type(value) ~= "table" then return tostring(value) end
