@@ -1,26 +1,31 @@
-local Players = game:GetService("Players")
-local Workspace = game:GetService("Workspace")
-local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
-local RunService = game:GetService("RunService")
+local Players, Workspace, UserInputService, Lighting, RunService, VERSION, LP, PlayerGui
+local alive, gui, adornFolder, track, onCleanup, loop, rgb, C
+local CONFIG, CODES, SETTINGS, SMILER_NEAR_RANGE, CATS, CAT_ORDER, VISIBLE, RULES
+local CONTAINER_NAMES, matches, nameFlags, NO_FLAGS, chainCache
+do
+Players = game:GetService("Players")
+Workspace = game:GetService("Workspace")
+UserInputService = game:GetService("UserInputService")
+Lighting = game:GetService("Lighting")
+RunService = game:GetService("RunService")
 
-local VERSION = "v0.14.0"
-local LP = Players.LocalPlayer
-local PlayerGui = LP:WaitForChild("PlayerGui")
+VERSION = "v0.14.0"
+LP = Players.LocalPlayer
+PlayerGui = LP:WaitForChild("PlayerGui")
 local env = getgenv and getgenv() or _G
 
 if env.PM606_Cleanup then pcall(env.PM606_Cleanup) end
 
-local alive = true
+alive = true
 local connections, cleanups = {}, {}
-local gui, adornFolder
+gui, adornFolder
 
-local function track(conn)
+function track(conn)
 	connections[#connections + 1] = conn
 	return conn
 end
 
-local function onCleanup(fn)
+function onCleanup(fn)
 	cleanups[#cleanups + 1] = fn
 end
 
@@ -35,7 +40,7 @@ env.PM606_Cleanup = function()
 	env.PM606_Cleanup = nil
 end
 
-local function loop(interval, step)
+function loop(interval, step)
 	task.spawn(function()
 		local lastError
 		while alive do
@@ -49,8 +54,8 @@ local function loop(interval, step)
 	end)
 end
 
-local rgb = Color3.fromRGB
-local C = {
+rgb = Color3.fromRGB
+C = {
 	accent = rgb(64, 214, 138), accentDim = rgb(45, 160, 100),
 	bgTop = rgb(24, 27, 35), bgBottom = rgb(13, 14, 19),
 	soft = rgb(28, 32, 42), row = rgb(38, 42, 54), chipOff = rgb(48, 52, 64),
@@ -60,22 +65,22 @@ local C = {
 	white = Color3.new(1, 1, 1),
 }
 
-local CONFIG = {
+CONFIG = {
 	ExitPatterns = {
 		{"^exit$", 130}, {"exitdoor", 120}, {"ladder", 110}, {"^exit", 100}, {"finish", 85},
 		{"escape", 75}, {"portal", 55}, {"goal", 45}, {"^end$", 40},
 	},
 	ManualExit = nil,
 }
-local CODES = {"26987", "18354"}
-local SETTINGS = {
+CODES = {"26987", "18354"}
+SETTINGS = {
 	autoInteract = false, autoHaste = false, autoHeal = false,
 	healThreshold = 50, fakeWallXray = false, thirdPerson = false,
 }
 
-local SMILER_NEAR_RANGE = 60
+SMILER_NEAR_RANGE = 60
 
-local CATS = {
+CATS = {
 	exit = {color = rgb(60, 255, 205), title = "EXIT"},
 	door = {color = rgb(80, 190, 255), title = "DOOR"},
 	wall = {color = rgb(235, 110, 255), title = "FAKE"},
@@ -86,11 +91,11 @@ local CATS = {
 	prompt = {color = rgb(255, 120, 190), title = "USE"},
 	smiler = {color = rgb(255, 85, 120), title = "SMILER"},
 }
-local CAT_ORDER = {"exit", "door", "wall", "button", "keypad", "lever", "code", "prompt", "smiler"}
-local VISIBLE = {}
+CAT_ORDER = {"exit", "door", "wall", "button", "keypad", "lever", "code", "prompt", "smiler"}
+VISIBLE = {}
 for key in pairs(CATS) do VISIBLE[key] = true end
 
-local RULES = {
+RULES = {
 	smiler = {"smiler", "smiling", "smile", "winner", "lord", "boss", "hostile", "nightmare", "demon", "entity", "monster", "ghoul", "mimic", "enemy", "killer", "chaser", "stalker", "frowner", "runner"},
 	exit = {"exit", "ladder", "finish", "escape", "portal", "goal", "^end$"},
 	wall = {"inverted", "fake", "nocollide", "noclip", "hidden", "ghost", "wall", "frown", "mirror"},
@@ -102,12 +107,12 @@ local RULES = {
 	xray = {"fake", "inverted", "ghost", "nocollide", "noclip", "hidden", "frown", "mirror", "secret", "passage"},
 	wallWord = {"wall"},
 }
-local CONTAINER_NAMES = {
+CONTAINER_NAMES = {
 	buttons = true, levers = true, doors = true, keypads = true, exits = true,
 	prompts = true, switches = true, controls = true, triggers = true, interactables = true,
 }
 
-local function matches(rules, name)
+function matches(rules, name)
 	for _, pattern in ipairs(rules) do
 		if name:find(pattern) then return true end
 	end
@@ -115,7 +120,7 @@ local function matches(rules, name)
 end
 
 local nameCache = {}
-local function nameFlags(lowerName)
+function nameFlags(lowerName)
 	local flags = nameCache[lowerName]
 	if flags then return flags end
 	flags = {}
@@ -124,8 +129,13 @@ local function nameFlags(lowerName)
 	return flags
 end
 
-local NO_FLAGS = {}
-local chainCache = setmetatable({}, {__mode = "k"})
+NO_FLAGS = {}
+chainCache = setmetatable({}, {__mode = "k"})
+end
+local classify, isFakeWallPart, getSmilerAncestorModel, getExitAncestor, primaryPart, getExitPartFromModel, create, round
+local text, button, uiParent, parentName, PANEL_W, PANEL_H, PAGE_H, TAP_THRESHOLD
+local panel
+do
 local function chainFlags(inst)
 	if not inst or inst == Workspace then return NO_FLAGS end
 	local cached = chainCache[inst]
@@ -141,7 +151,7 @@ local function isContainerModel(obj)
 	return (obj:IsA("Model") or obj:IsA("Folder")) and CONTAINER_NAMES[obj.Name:lower()] == true
 end
 
-local function classify(part)
+function classify(part)
 	if part:IsA("Model") and isContainerModel(part) then return nil end
 	local own, above = nameFlags(part.Name:lower()), chainFlags(part.Parent)
 	local lowered = part.Name:lower()
@@ -179,7 +189,7 @@ local function classify(part)
 	return nil
 end
 
-local function isFakeWallPart(part)
+function isFakeWallPart(part)
 	local own, above = nameFlags(part.Name:lower()), chainFlags(part.Parent)
 	if own.xray or above.xray then return true end
 	return not part.CanCollide and (own.wallWord or above.wallWord) == true
@@ -195,21 +205,21 @@ local function findAncestor(part, levels, test)
 	return nil
 end
 
-local function getSmilerAncestorModel(part)
+function getSmilerAncestorModel(part)
 	return findAncestor(part, 6, function(a) return a:IsA("Model") and nameFlags(a.Name:lower()).smiler end)
 end
 
-local function getExitAncestor(part)
+function getExitAncestor(part)
 	return findAncestor(part, 8, function(a)
 		return (a:IsA("Model") or a:IsA("Folder")) and not isContainerModel(a) and nameFlags(a.Name:lower()).exit
 	end)
 end
 
-local function primaryPart(model)
+function primaryPart(model)
 	return model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function getExitPartFromModel(model)
+function getExitPartFromModel(model)
 	for _, name in ipairs({"Ladder", "Bottom", "Exit", "Tele", "Destination", "Part"}) do
 		local candidate = model:FindFirstChild(name, true)
 		if candidate and candidate:IsA("BasePart") then return candidate end
@@ -222,24 +232,24 @@ local function merge(base, extra)
 	return base
 end
 
-local function create(class, props, parent)
+function create(class, props, parent)
 	local inst = Instance.new(class)
 	for key, value in pairs(props) do inst[key] = value end
 	inst.Parent = parent
 	return inst
 end
 
-local function round(inst, radius)
+function round(inst, radius)
 	return create("UICorner", {CornerRadius = radius and UDim.new(0, radius) or UDim.new(1, 0)}, inst)
 end
 
-local function text(parent, props)
+function text(parent, props)
 	return create("TextLabel", merge({
 		BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.dim,
 	}, props), parent)
 end
 
-local function button(parent, props)
+function button(parent, props)
 	return create("TextButton", merge({
 		BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold,
 		TextSize = 12, TextColor3 = C.bright, Text = "",
@@ -295,12 +305,12 @@ for _, parent in ipairs(candidateParents()) do
 	end)
 end
 
-local uiParent = resolveUiParent()
-local parentName = uiParent == CoreGui and "CoreGui" or uiParent == PlayerGui and "PlayerGui" or "gethui"
+uiParent = resolveUiParent()
+parentName = uiParent == CoreGui and "CoreGui" or uiParent == PlayerGui and "PlayerGui" or "gethui"
 print("[PM606] Using parent: " .. parentName)
 
-local PANEL_W, PANEL_H, PAGE_H = 340, 460, 700
-local TAP_THRESHOLD = 6
+PANEL_W, PANEL_H, PAGE_H = 340, 460, 700
+TAP_THRESHOLD = 6
 
 gui = create("ScreenGui", {
 	Name = "PM606_Hub", ResetOnSpawn = false, IgnoreGuiInset = true,
@@ -314,15 +324,19 @@ if not IS_ARCEUS then
 end
 adornFolder = create("Folder", {Name = "PM606_Adorn"}, uiParent)
 
-local panel = create("Frame", {
+panel = create("Frame", {
 	Name = "MainPanel", Position = UDim2.fromOffset(20, 60), Size = UDim2.fromOffset(PANEL_W, PANEL_H),
 	BackgroundColor3 = C.bgTop, BorderSizePixel = 0,
 }, gui)
+end
+local fab, say, clampPanel, clampFabPos, lastViewport, placedPanel, resizeUI, drag
+local header, closeButton, tabs, pages, selectTab, resetButton
+do
 round(panel, 16)
 create("UIGradient", {Color = ColorSequence.new(C.bgTop, C.bgBottom), Rotation = 90}, panel)
 create("UIStroke", {Color = C.accent, Thickness = 1.2, Transparency = 0.65}, panel)
 
-local fab = button(gui, {
+fab = button(gui, {
 	Name = "Fab", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -100),
 	Size = UDim2.fromOffset(52, 52), BackgroundColor3 = C.accentDim, TextSize = 14,
 	TextColor3 = C.knobOn, Text = "PM", ZIndex = 50, Visible = false,
@@ -330,7 +344,7 @@ local fab = button(gui, {
 round(fab)
 
 local status, statusDot
-local function say(message, color)
+function say(message, color)
 	if status then
 		status.Text = message
 		status.TextColor3 = color or C.dim
@@ -344,14 +358,14 @@ local function getViewport()
 	return cam and cam.ViewportSize or Vector2.new(800, 400)
 end
 
-local function clampPanel()
+function clampPanel()
 	local vp, size, pos = getViewport(), panel.Size, panel.Position
 	local x = math.clamp(pos.X.Offset, 8, math.max(8, vp.X - size.X.Offset - 8))
 	local y = math.clamp(pos.Y.Offset, 8, math.max(8, vp.Y - size.Y.Offset - 8))
 	panel.Position = UDim2.fromOffset(x, y)
 end
 
-local function clampFabPos()
+function clampFabPos()
 	local vp, pos = getViewport(), fab.Position
 	local size = fab.Size.X.Offset
 	local x = math.clamp(pos.X.Scale * vp.X + pos.X.Offset, size + 8, math.max(size + 8, vp.X - 8))
@@ -359,8 +373,8 @@ local function clampFabPos()
 	fab.Position = UDim2.fromOffset(x, y)
 end
 
-local lastViewport, placedPanel = Vector2.zero, false
-local function resizeUI()
+lastViewport, placedPanel = Vector2.zero, false
+function resizeUI()
 	local vp = getViewport()
 	if vp == lastViewport then return end
 	lastViewport = vp
@@ -374,7 +388,7 @@ local function resizeUI()
 	clampFabPos()
 end
 
-local function drag(frame, handle, onTap, onRelease, clampFn)
+function drag(frame, handle, onTap, onRelease, clampFn)
 	track(handle.InputBegan:Connect(function(input)
 		local kind = input.UserInputType
 		if kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1 then return end
@@ -408,7 +422,7 @@ local function drag(frame, handle, onTap, onRelease, clampFn)
 	end))
 end
 
-local header = create("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1}, panel)
+header = create("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1}, panel)
 round(create("Frame", {
 	Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(12, 12),
 	BackgroundColor3 = C.accent, BackgroundTransparency = 0.7, BorderSizePixel = 0,
@@ -425,7 +439,7 @@ text(header, {
 	Position = UDim2.fromOffset(108, 14), Size = UDim2.fromOffset(50, 16),
 	TextSize = 10, TextColor3 = C.muted, Text = VERSION,
 })
-local closeButton = button(header, {
+closeButton = button(header, {
 	AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(28, 28),
 	BackgroundColor3 = C.soft, TextSize = 16, TextColor3 = C.dim, Text = "×",
 })
@@ -448,8 +462,8 @@ local content = create("ScrollingFrame", {
 	ScrollingDirection = Enum.ScrollingDirection.Y, CanvasSize = UDim2.new(0, 0, 0, PAGE_H),
 }, panel)
 
-local tabs, pages = {}, {}
-local function selectTab(index)
+tabs, pages = {}, {}
+function selectTab(index)
 	for i, tab in ipairs(tabs) do
 		tab.TextColor3 = i == index and rgb(10, 30, 22) or C.dim
 		pages[i].Visible = i == index
@@ -480,43 +494,48 @@ status = text(panel, {
 	AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 30, 1, -18), Size = UDim2.new(1, -74, 0, 18),
 	TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "ready",
 })
-local resetButton = button(panel, {
+resetButton = button(panel, {
 	AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 1, -18), Size = UDim2.fromOffset(38, 24),
 	BackgroundColor3 = C.soft, TextSize = 10, TextColor3 = C.dim, Text = "RST",
 })
+end
+local panelOpen, lastToggle, setPanelOpen, togglePanel, busy, getRoot, getHum, click
+local activatePrompt, streamAround, snapTo, Index, switches, filterSwitches, ESP, refreshCount
+local untag, clearESP, espScan, refreshLabels
+do
 round(resetButton, 7)
 
-local panelOpen, lastToggle = true, 0
-local function setPanelOpen(open)
+panelOpen, lastToggle = true, 0
+function setPanelOpen(open)
 	panelOpen = open
 	panel.Visible = open
 	fab.Visible = not open
 	if open then clampPanel() else clampFabPos() end
 end
 
-local function togglePanel()
+function togglePanel()
 	local now = os.clock()
 	if now - lastToggle < 0.2 then return end
 	lastToggle = now
 	setPanelOpen(not panelOpen)
 end
 
-local busy = false
-local function getRoot()
+busy = false
+function getRoot()
 	local char = LP.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
-local function getHum()
+function getHum()
 	local char = LP.Character
 	return char and char:FindFirstChildOfClass("Humanoid")
 end
 
-local function click(detector)
+function click(detector)
 	if fireclickdetector then fireclickdetector(detector, 0) end
 end
 
-local function activatePrompt(prompt)
+function activatePrompt(prompt)
 	if fireproximityprompt then
 		fireproximityprompt(prompt)
 		return
@@ -526,11 +545,11 @@ local function activatePrompt(prompt)
 	prompt:InputHoldEnd()
 end
 
-local function streamAround(position)
+function streamAround(position)
 	pcall(function() Workspace:RequestStreamAroundAsync(position) end)
 end
 
-local function snapTo(cf)
+function snapTo(cf)
 	local root = getRoot()
 	if not root then return false end
 	root.AssemblyLinearVelocity = Vector3.zero
@@ -541,7 +560,7 @@ local function snapTo(cf)
 	return true
 end
 
-local Index = {
+Index = {
 	entries = {}, smilers = {}, keypads = {}, fakeWalls = {}, doors = {},
 	detectors = {}, prompts = {}, humanoids = {}, hitboxes = {}, started = false, ready = false,
 }
@@ -631,9 +650,9 @@ function Index.waitReady(timeout)
 	return Index.ready
 end
 
-local switches, filterSwitches = {}, {}
+switches, filterSwitches = {}, {}
 
-local ESP = {
+ESP = {
 	on = false, tagged = {}, rejected = setmetatable({}, {__mode = "k"}), groups = {},
 	byCat = {}, count = 0, limit = 600, perScan = 300, maxDist = 2500,
 }
@@ -641,7 +660,7 @@ local DEDUP_RADIUS = {exit = 6, keypad = 8, button = 3.5, lever = 3.5, door = 4,
 local EXIT_FRIENDLY = {exit = true, button = true, lever = true, keypad = true}
 local HIGHLIGHT_BUDGET = 28
 
-local function refreshCount()
+function refreshCount()
 	local switch = switches.esp
 	if switch then switch.label.Text = ESP.on and ("ESP   (" .. ESP.count .. ")") or "ESP" end
 end
@@ -686,7 +705,7 @@ local function checkPlacement(part, cat)
 	return true, group
 end
 
-local function untag(part)
+function untag(part)
 	local entry = ESP.tagged[part]
 	if not entry then return end
 	ESP.tagged[part] = nil
@@ -698,7 +717,7 @@ local function untag(part)
 	entry.bill:Destroy()
 end
 
-local function clearESP()
+function clearESP()
 	for part in pairs(ESP.tagged) do untag(part) end
 	table.clear(ESP.rejected)
 	table.clear(ESP.groups)
@@ -738,7 +757,7 @@ local function tagPart(part, cat)
 	return true
 end
 
-local function espScan()
+function espScan()
 	local root, char = getRoot(), LP.Character
 	local origin = root and root.Position
 	local added = 0
@@ -756,7 +775,7 @@ local function espScan()
 	refreshCount()
 end
 
-local function refreshLabels()
+function refreshLabels()
 	if not ESP.on then return end
 	local root = getRoot()
 	local origin = root and root.Position
@@ -772,7 +791,12 @@ local function refreshLabels()
 	end
 end
 
-local function setESP(on)
+end
+local setESP, toggleCategory, TRACERS, HAS_DRAWING, clearTracers, setTracers, clearXray, xrayScan
+local setFakeWallXray, POV, applyThirdPerson, restoreCamera, setThirdPerson, restoreLighting, setFullbright, SPRINT
+local scanSprintInstances, scanSprint, sprintStep, setInfiniteSprint, dumpSprint
+do
+function setESP(on)
 	ESP.on = on
 	switches.esp.set(on)
 	if on then
@@ -784,7 +808,7 @@ local function setESP(on)
 	refreshCount()
 end
 
-local function toggleCategory(key, on)
+function toggleCategory(key, on)
 	VISIBLE[key] = on
 	filterSwitches[key].set(on)
 	if not on then
@@ -796,8 +820,8 @@ local function toggleCategory(key, on)
 	end
 end
 
-local TRACERS = {on = false, lines = {}, conn = nil}
-local HAS_DRAWING = type(Drawing) == "table" and type(Drawing.new) == "function"
+TRACERS = {on = false, lines = {}, conn = nil}
+HAS_DRAWING = type(Drawing) == "table" and type(Drawing.new) == "function"
 
 local function removeLine(part)
 	local line = TRACERS.lines[part]
@@ -806,7 +830,7 @@ local function removeLine(part)
 	line:Remove()
 end
 
-local function clearTracers()
+function clearTracers()
 	for part in pairs(TRACERS.lines) do removeLine(part) end
 end
 
@@ -841,7 +865,7 @@ local function updateTracers()
 	end
 end
 
-local function setTracers(on)
+function setTracers(on)
 	if on and not HAS_DRAWING then
 		say("Drawing library not available", C.error)
 		on = false
@@ -877,11 +901,11 @@ local function releaseXray(part)
 	if part.Parent then part.LocalTransparencyModifier = entry.modifier end
 end
 
-local function clearXray()
+function clearXray()
 	for part in pairs(XRAY.tagged) do releaseXray(part) end
 end
 
-local function xrayScan()
+function xrayScan()
 	if not SETTINGS.fakeWallXray then return end
 	local root = getRoot()
 	local origin = root and root.Position
@@ -904,7 +928,7 @@ local function xrayScan()
 	end
 end
 
-local function setFakeWallXray(on)
+function setFakeWallXray(on)
 	SETTINGS.fakeWallXray = on
 	switches.xray.set(on)
 	if on then
@@ -916,14 +940,14 @@ local function setFakeWallXray(on)
 	say(on and "fake wall xray on" or "fake wall xray off", on and rgb(255, 120, 255) or nil)
 end
 
-local POV = {saved = nil}
-local function applyThirdPerson()
+POV = {saved = nil}
+function applyThirdPerson()
 	if LP.CameraMode ~= Enum.CameraMode.Classic then LP.CameraMode = Enum.CameraMode.Classic end
 	if LP.CameraMinZoomDistance < 4 then LP.CameraMinZoomDistance = 4 end
 	if LP.CameraMaxZoomDistance < 14 then LP.CameraMaxZoomDistance = 14 end
 end
 
-local function restoreCamera()
+function restoreCamera()
 	if not POV.saved then return end
 	LP.CameraMode = POV.saved.mode
 	LP.CameraMinZoomDistance = POV.saved.min
@@ -931,7 +955,7 @@ local function restoreCamera()
 	POV.saved = nil
 end
 
-local function setThirdPerson(on)
+function setThirdPerson(on)
 	SETTINGS.thirdPerson = on
 	switches.pov.set(on)
 	if on then
@@ -944,13 +968,13 @@ local function setThirdPerson(on)
 end
 
 local FB = {on = false, saved = nil}
-local function restoreLighting()
+function restoreLighting()
 	if not FB.saved then return end
 	for property, value in pairs(FB.saved) do Lighting[property] = value end
 	FB.saved = nil
 end
 
-local function setFullbright(on)
+function setFullbright(on)
 	FB.on = on
 	switches.fullbright.set(on)
 	if on then
@@ -973,7 +997,7 @@ local SPRINT_ROLES = {"stamina", "energy", "endurance", "sprintmeter", "sprintba
 local SPRINT_EXCLUDED = {"max", "regen", "drain", "cost", "cooldown", "speed", "delay", "rate"}
 local SPRINT_KEYS = {"Stamina", "stamina", "SprintStamina", "sprintStamina", "Energy", "energy", "Endurance"}
 local SPRINT_REMOTES = {"sprint", "stamina", "run", "dash"}
-local SPRINT = {on = false, targets = {}, seen = setmetatable({}, {__mode = "k"})}
+SPRINT = {on = false, targets = {}, seen = setmetatable({}, {__mode = "k"})}
 
 local function isSprintMeter(name)
 	local lowered = name:lower()
@@ -1014,7 +1038,7 @@ local function scanSprintHolder(inst)
 	end
 end
 
-local function scanSprintInstances()
+function scanSprintInstances()
 	for _, root in ipairs({LP, LP.Character}) do
 		scanSprintHolder(root)
 		for i, obj in ipairs(root:GetDescendants()) do
@@ -1044,12 +1068,12 @@ local function scanSprintMemory()
 	end
 end
 
-local function scanSprint()
+function scanSprint()
 	scanSprintInstances()
 	scanSprintMemory()
 end
 
-local function sprintStep()
+function sprintStep()
 	if not SPRINT.on then return end
 	for i = #SPRINT.targets, 1, -1 do
 		local target = SPRINT.targets[i]
@@ -1068,7 +1092,7 @@ local function sprintStep()
 	end
 end
 
-local function setInfiniteSprint(on)
+function setInfiniteSprint(on)
 	SPRINT.on = on
 	switches.sprint.set(on)
 	if not on then
@@ -1086,7 +1110,7 @@ local function setInfiniteSprint(on)
 	end)
 end
 
-local function dumpSprint()
+function dumpSprint()
 	scanSprint()
 	print("[SPRINT] meters=" .. #SPRINT.targets)
 	for _, target in ipairs(SPRINT.targets) do
@@ -1103,6 +1127,10 @@ local function dumpSprint()
 	say("sprint scan printed to console")
 end
 
+end
+local autoInteractStep, autoItemStep, teleportToExit, solveKeypad, NOCLIP, applyNoclip, restoreNoclip, setNoclip
+local BOSS_WORDS, BOSS
+do
 local function nearestSmilerDistance()
 	local root = getRoot()
 	if not root then return nil end
@@ -1132,7 +1160,7 @@ local function interactable(part, origin)
 	return not SKIP_AUTO[Index.entries[part] or classify(part)]
 end
 
-local function autoInteractStep()
+function autoInteractStep()
 	if not SETTINGS.autoInteract or busy then return end
 	local root = getRoot()
 	if not root then return end
@@ -1214,7 +1242,7 @@ local function useKind(kind)
 	print("[AUTO] used nearby vending for " .. kind .. ": " .. part.Name)
 end
 
-local function autoItemStep()
+function autoItemStep()
 	local hum = getHum()
 	if not hum then return end
 	if SETTINGS.autoHaste then
@@ -1262,7 +1290,7 @@ local function resolveExit()
 	return {cframe = part.CFrame, position = part.Position, height = part.Size.Y, label = part.Name, part = part}
 end
 
-local function teleportToExit()
+function teleportToExit()
 	local hum = getHum()
 	if not getRoot() or not hum or hum.Health <= 0 then return false, "no character" end
 	local target = resolveExit()
@@ -1382,7 +1410,7 @@ local function attemptCode(code)
 	return "unchanged", info
 end
 
-local function solveKeypad(code)
+function solveKeypad(code)
 	local state, info = attemptCode(code)
 	if state == "opened" then return true, "door open (" .. info .. ")" end
 	if state == "failed" then return false, info end
@@ -1396,9 +1424,9 @@ local function solveKeypad(code)
 	return false, "code entered, door unchanged"
 end
 
-local NOCLIP = {on = false, saved = setmetatable({}, {__mode = "k"})}
+NOCLIP = {on = false, saved = setmetatable({}, {__mode = "k"})}
 
-local function applyNoclip()
+function applyNoclip()
 	local char = LP.Character
 	if not char then return end
 	for _, part in ipairs(char:GetDescendants()) do
@@ -1409,23 +1437,27 @@ local function applyNoclip()
 	end
 end
 
-local function restoreNoclip()
+function restoreNoclip()
 	for part, original in pairs(NOCLIP.saved) do
 		if part.Parent then part.CanCollide = original end
 	end
 	table.clear(NOCLIP.saved)
 end
 
-local function setNoclip(on)
+function setNoclip(on)
 	NOCLIP.on = on
 	switches.noclip.set(on)
 	if on then applyNoclip() else restoreNoclip() end
 	say(on and "noclip on" or "noclip off", on and rgb(120, 220, 255) or nil)
 end
 
-local BOSS_WORDS = {smiling = 10, winner = 10, lord = 8, boss = 6}
-local BOSS = {model = nil, lastScan = 0, bounds = nil, boundsModel = nil, boundsAt = 0}
+BOSS_WORDS = {smiling = 10, winner = 10, lord = 8, boss = 6}
+BOSS = {model = nil, lastScan = 0, bounds = nil, boundsModel = nil, boundsAt = 0}
 
+end
+local AUTO_SWORD, autoSwordStep, setAutoSword, REACH, applyReach, restoreReach, setSwordReach, clearHitboxes
+local hitboxScan, setHitboxViewer, PATH, clearPath, pathfinderStep
+do
 local function findBoss()
 	local root = getRoot()
 	local origin = root and root.Position
@@ -1521,9 +1553,9 @@ local function getBlade()
 	return SWORD.blade
 end
 
-local AUTO_SWORD = {on = false, lastSwing = 0, minDelay = 0.12, pad = 5}
+AUTO_SWORD = {on = false, lastSwing = 0, minDelay = 0.12, pad = 5}
 
-local function autoSwordStep()
+function autoSwordStep()
 	if not AUTO_SWORD.on then return end
 	local char, hum, root = LP.Character, getHum(), getRoot()
 	if not (char and hum and root) or hum.Health <= 0 then return end
@@ -1548,14 +1580,14 @@ local function autoSwordStep()
 	end
 end
 
-local function setAutoSword(on)
+function setAutoSword(on)
 	AUTO_SWORD.on = on
 	switches.sword.set(on)
 	if on then Index.ensure() end
 	say(on and "smart auto-sword on" or "smart auto-sword off", on and rgb(255, 210, 60) or nil)
 end
 
-local REACH = {on = false, extra = 20, saved = setmetatable({}, {__mode = "k"})}
+REACH = {on = false, extra = 20, saved = setmetatable({}, {__mode = "k"})}
 
 local function growLongestAxis(size, studs)
 	if size.X >= size.Y and size.X >= size.Z then return Vector3.new(size.X + studs, size.Y, size.Z) end
@@ -1563,7 +1595,7 @@ local function growLongestAxis(size, studs)
 	return Vector3.new(size.X, size.Y, size.Z + studs)
 end
 
-local function applyReach()
+function applyReach()
 	for _, container in ipairs({LP:FindFirstChild("Backpack"), LP.Character}) do
 		for _, obj in ipairs(container:GetChildren()) do
 			if isSword(obj) then
@@ -1582,14 +1614,14 @@ local function applyReach()
 	end
 end
 
-local function restoreReach()
+function restoreReach()
 	for part, original in pairs(REACH.saved) do
 		if part.Parent then part.Size = original end
 	end
 	table.clear(REACH.saved)
 end
 
-local function setSwordReach(on)
+function setSwordReach(on)
 	REACH.on = on
 	switches.reach.set(on)
 	if on then applyReach() else restoreReach() end
@@ -1619,7 +1651,7 @@ local function removeHitbox(part)
 	entry:Destroy()
 end
 
-local function clearHitboxes()
+function clearHitboxes()
 	for part in pairs(HITBOX.tagged) do removeHitbox(part) end
 end
 
@@ -1638,7 +1670,7 @@ local function markHitbox(part, category, seen, origin)
 	seen[part] = true
 end
 
-local function hitboxScan()
+function hitboxScan()
 	if not HITBOX.on then return end
 	local root = getRoot()
 	local origin = root and root.Position
@@ -1671,7 +1703,7 @@ local function hitboxScan()
 	end
 end
 
-local function setHitboxViewer(on)
+function setHitboxViewer(on)
 	HITBOX.on = on
 	switches.hitbox.set(on)
 	if on then
@@ -1683,7 +1715,7 @@ local function setHitboxViewer(on)
 	say(on and "hitbox viewer on" or "hitbox viewer off", on and rgb(100, 220, 255) or nil)
 end
 
-local PATH = {on = false, lines = {}, points = {}, lastCompute = 0, lastStart = nil}
+PATH = {on = false, lines = {}, points = {}, lastCompute = 0, lastStart = nil}
 
 local function nearestExitTarget()
 	local root = getRoot()
@@ -1715,7 +1747,7 @@ local function computePath(target)
 	return #points >= 2 and points or nil
 end
 
-local function clearPath()
+function clearPath()
 	for _, line in pairs(PATH.lines) do line:Remove() end
 	table.clear(PATH.lines)
 	table.clear(PATH.points)
@@ -1754,7 +1786,7 @@ local function drawPath()
 	end
 end
 
-local function pathfinderStep()
+function pathfinderStep()
 	if not PATH.on then return end
 	local root = getRoot()
 	if not root then return end
@@ -1768,7 +1800,11 @@ local function pathfinderStep()
 	drawPath()
 end
 
-local function setPathfinder(on)
+end
+local setPathfinder, renderLevelList, detectCurrentSublevel, SPY, tryTeleportToLevel, loadCheckpointList, scanLevelRemotesPassive, inspectPuzzle
+local addSwitch, addSlider, addHint, runExclusive, addSetting
+do
+function setPathfinder(on)
 	if on and not HAS_DRAWING then
 		say("Drawing library not available", C.error)
 		on = false
@@ -1779,7 +1815,7 @@ local function setPathfinder(on)
 	say(on and "pathfinder on" or "pathfinder off", on and rgb(120, 255, 200) or nil)
 end
 
-local renderLevelList
+renderLevelList
 
 local function dumpTable(value, depth, limit)
 	if type(value) ~= "table" then return tostring(value) end
@@ -1802,7 +1838,7 @@ local function getMapEvents()
 	return mapService and mapService:FindFirstChild("Events")
 end
 
-local function detectCurrentSublevel()
+function detectCurrentSublevel()
 	local mapContainer = Workspace:FindFirstChild("MapContainer")
 	if mapContainer then
 		for _, name in ipairs({"Sublevel", "SubLevel", "Level", "Current", "Index"}) do
@@ -1819,7 +1855,7 @@ local function detectCurrentSublevel()
 	return "?"
 end
 
-local SPY = {installed = false}
+SPY = {installed = false}
 
 local function installLevelSpy()
 	if SPY.installed then return end
@@ -1849,7 +1885,7 @@ local function installLevelSpy()
 	print("[LEVEL] spy installed - pick a checkpoint in the game's own UI and read [LEVEL-SPY]")
 end
 
-local function tryTeleportToLevel(level)
+function tryTeleportToLevel(level)
 	if level == nil or level == "" then
 		say("empty level")
 		return
@@ -1871,7 +1907,7 @@ local function tryTeleportToLevel(level)
 	end
 end
 
-local function loadCheckpointList()
+function loadCheckpointList()
 	local events = getMapEvents()
 	local getter = events and events:FindFirstChild("GetCheckpoints")
 	if not (getter and getter:IsA("RemoteFunction")) then
@@ -1888,7 +1924,7 @@ local function loadCheckpointList()
 	end
 end
 
-local function scanLevelRemotesPassive()
+function scanLevelRemotesPassive()
 	local rs = game:GetService("ReplicatedStorage")
 	print("[LEVEL] ===== PASSIVE SCAN =====")
 	print("[LEVEL] Current sublevel: " .. detectCurrentSublevel())
@@ -1977,7 +2013,7 @@ local function printScriptHints(script)
 	end
 end
 
-local function inspectPuzzle()
+function inspectPuzzle()
 	local root = getRoot()
 	if not root then
 		print("[INSPECT] no character")
@@ -2043,7 +2079,7 @@ local function inspectPuzzle()
 	print("[INSPECT] ===== DONE =====")
 end
 
-local function addSwitch(parent, title, y, color, onChange)
+function addSwitch(parent, title, y, color, onChange)
 	local row = button(parent, {
 		Position = UDim2.fromOffset(14, y), Size = UDim2.new(1, -28, 0, 30), BackgroundColor3 = C.row,
 	})
@@ -2073,7 +2109,7 @@ local function addSwitch(parent, title, y, color, onChange)
 	return switch
 end
 
-local function addSlider(parent, title, y, minValue, maxValue, default, onChange, suffix)
+function addSlider(parent, title, y, minValue, maxValue, default, onChange, suffix)
 	suffix = suffix or ""
 	local row = create("Frame", {
 		Position = UDim2.fromOffset(14, y), Size = UDim2.new(1, -28, 0, 44), BackgroundColor3 = C.row, BorderSizePixel = 0,
@@ -2130,14 +2166,14 @@ local function addSlider(parent, title, y, minValue, maxValue, default, onChange
 	end))
 end
 
-local function addHint(parent, y, height, size, message)
+function addHint(parent, y, height, size, message)
 	return text(parent, {
 		Position = UDim2.fromOffset(18, y), Size = UDim2.new(1, -36, 0, height), TextSize = size,
 		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = C.muted, Text = message,
 	})
 end
 
-local function runExclusive(trigger, activeColor, idleColor, work)
+function runExclusive(trigger, activeColor, idleColor, work)
 	if busy then return end
 	busy = true
 	trigger.BackgroundColor3 = activeColor
@@ -2147,7 +2183,7 @@ local function runExclusive(trigger, activeColor, idleColor, work)
 	busy = false
 end
 
-local function addSetting(page, title, y, key, statusName, onColor, needsIndex)
+function addSetting(page, title, y, key, statusName, onColor, needsIndex)
 	local switch
 	switch = addSwitch(page, title, y, nil, function(on)
 		SETTINGS[key] = on
@@ -2158,6 +2194,7 @@ local function addSetting(page, title, y, key, statusName, onColor, needsIndex)
 	return switch
 end
 
+end
 local MAIN, VIS, AUTO, LEVEL, TOOLS = pages[1], pages[2], pages[3], pages[4], pages[5]
 
 local teleportButton = button(MAIN, {
